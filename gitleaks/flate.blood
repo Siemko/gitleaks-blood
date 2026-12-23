@@ -34,6 +34,8 @@ struct End {
     raw_from: u64 = 0
     /// A read that goes past this place gets nothing at all.
     most: u64 = std.u64.MAX
+    /// Where a read gets nothing but a mistake, after which reading goes on.
+    gaps: Vec<(u64, str)> = []
     /// Which kind of `Flow` the reads go through, if it matters.
     hold: Hold = .None
     /// The most that a read gives.

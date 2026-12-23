@@ -19,6 +19,10 @@ struct Flow {
     sure: u64 = std.u64.MAX
     /// A read that goes past this place gets nothing at all.
     most: u64 = std.u64.MAX
+    /// Where a read gets nothing but a mistake, which of these is next, and the mistake the last read ran into.
+    gaps: Vec<(u64, str)> = []
+    gap: u64 = 0
+    why: str = ""
     /// The places after jumps. For BCJ2 it is twice that, plus one if its target was unpacked with it.
     jumps: Vec<u64> = []
     next: u64 = 0
@@ -92,7 +96,19 @@ fn Flow.source(mut f: Flow, from: u64, most: u64) -> u64 {
     from
 }
 
+/// The next gap, if it comes before `to`.
+fn Flow.gap_before(f: Flow, to: u64) -> Option<u64> { if f.gap < f.gaps.len() && f.gaps[f.gap].0 < to { .Some(f.gaps[f.gap].0) } else { .None } }
+
 priv fn Flow.source_end(mut f: Flow, from: u64, most: u64) -> u64 {
+    if f.gaps.len() > 0 {
+        f.why = ""
+        if f.gap_before(from.saturating_add(most)) is .Some(gap) {
+            if gap > from { return gap }
+            f.why = f.gaps[f.gap].1.clone()
+            f.gap += 1
+            return from
+        }
+    }
     if f.sure < f.len && most > f.len.saturating_sub(from) {
         f.len = std.num.max(f.sure, from)
         return f.len

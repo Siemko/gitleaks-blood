@@ -51,6 +51,7 @@ fn RarFeed.pull(mut f: RarFeed) -> u64 fails { RarStop } {
     }
     let want = f.end - f.flow.at
     if f.flow.ahead <= f.flow.at && !f.flow.peek_raw(want) && (want <= RAR_BUFFER || f.flow.ahead <= f.flow.at) {
+        if !f.flow.why.is_empty() { fail RarStop.Bad { reason: f.flow.why.clone() } }
         // The original never ends when more than its buffer is missing.
         if !f.fault.is_empty() {
             let reason = f.fault.clone()

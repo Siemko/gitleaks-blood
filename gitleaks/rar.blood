@@ -4,6 +4,8 @@ namespace gitleaks
 /// The name comes after this much at most, in archives that unpack themselves.
 priv const MOST_BEFORE: u64 = 0x100000
 priv const MOST_RAR_WINDOW: u64 = 0x10_0000_0000
+/// After this many mistakes in a row nothing more is expected.
+const MOST_TRIES: u64 = 4
 priv const RAR_ENDED: str = "rardecode: unexpected end of archive"
 priv const NEED_NAME: str = "filename required for multi volume archive"
 priv const NEED_PASSWORD: str = "archived files encrypted, password required"
@@ -79,9 +81,12 @@ fn Rar.open(mut a: Rar) -> bool {
     false
 }
 
+priv fn Rar.why(a: Rar) -> str { if a.flow.why.is_empty() { a.fault.clone() } else { a.flow.why.clone() } }
+
 /// What went wrong when there wasn't enough to read.
 priv fn Rar.short(a: Rar) -> RarStop {
-    if !a.fault.is_empty() { return RarStop.Bad { reason: a.fault.clone() } }
+    let why = a.why()
+    if !why.is_empty() { return RarStop.Bad { reason: why } }
     if a.flow.ahead <= a.flow.at { RarStop.Eof } else { RarStop.Bad { reason: "unexpected EOF" } }
 }
 
@@ -102,7 +107,7 @@ priv fn Rar.skip_to(mut a: Rar, to: u64) fails { RarStop } {
     }
     while a.flow.ahead < to {
         a.flow.at = std.num.max(a.flow.at, a.flow.ahead)
-        if !a.flow.fill_raw() { fail RarStop.Bad { reason: cut_short(a.fault) } }
+        if !a.flow.fill_raw() { fail RarStop.Bad { reason: cut_short(a.why()) } }
     }
     a.flow.at = to
 }
@@ -210,9 +215,9 @@ priv fn RarFile.ended(f: RarFile, limit: u64, text: [u8]) -> str {
 
 priv fn RarFile.limit(f: RarFile) -> u64 { if f.known && f.size >= 0 { f.size.to_u64() } else { std.u64.MAX } }
 
-/// Unpack the current file. With `plain`, only the first part of one that isn't text. With `twice` it is read again after
-/// a mistake, which xz and RAR do.
-fn Rar.unpack(mut a: Rar, f: RarFile, plain: bool, twice: bool) -> Stream {
+/// Unpack the current file. With `plain`, only the first part of one that isn't text. With `tries` it is read that
+/// often after a mistake, which xz and RAR do. What comes then is behind a gap.
+fn Rar.unpack(mut a: Rar, f: RarFile, plain: bool, tries: u64) -> Stream {
     let s = Stream {}
     try { a.start()? } catch {
         RarStop.Bad { reason } => { s.end.fault = reason },
@@ -220,26 +225,31 @@ fn Rar.unpack(mut a: Rar, f: RarFile, plain: bool, twice: bool) -> Stream {
     }
     if !s.end.fault.is_empty() { return s }
     let limit = f.limit()
+    let missed: Vec<str> = []
     while true {
         if s.text.len() >= limit {
-            s.end.fault = f.verdict(s.text)
+            missed.push(f.verdict(s.text))
             break
         }
         let piece = try { a.unpacker.next(a.text)? } catch {
             RarStop.Bad { reason } => {
-                s.end.fault = reason
-                if twice && !s.text.is_empty() {
-                    try { let _ = a.unpacker.next(a.text)? } catch {
-                        RarStop.Bad { reason } => { s.end.again = reason },
-                        _ => { s.end.again = f.ended(limit, s.text) },
-                    }
-                }
+                missed.push(reason)
+                if missed.len() <= tries && !s.text.is_empty() { continue }
                 break
             },
             _ => {
-                s.end.fault = f.ended(limit, s.text)
+                missed.push(f.ended(limit, s.text))
                 break
             },
+        }
+        if missed.len() > 0 && piece.to > piece.from {
+            // Xz doesn't get this far, as it needs only the second mistake.
+            if tries < MOST_TRIES {
+                missed.truncate(1)
+                break
+            }
+            for why in missed { s.end.gaps.push((s.text.len(), why.clone())) }
+            missed = []
         }
         let part = a.unpacker.view(piece)
         if part.is_empty() {
@@ -250,6 +260,8 @@ fn Rar.unpack(mut a: Rar, f: RarFile, plain: bool, twice: bool) -> Stream {
         if plain && s.cuts.is_empty() && binary_kind(s.text[0..std.num.min(s.text.len(), CHUNK)]) is .Some(_) { break }
         s.cuts.push(s.text.len())
     }
+    if missed.len() > 0 { s.end.fault = missed[0].clone() }
+    if missed.len() > 1 { s.end.again = missed[1].clone() }
     s
 }
 
@@ -273,6 +285,10 @@ fn Rar.stored(mut a: Rar, f: RarFile) -> (u64, u64, End) {
         return (from, from, end)
     }
     let to = std.num.min(std.num.min(f.to, len), from.saturating_add(limit))
+    if a.flow.gap_before(to) is .Some(gap) {
+        end.fault = a.flow.gaps[a.flow.gap].1.clone()
+        return (from, std.num.max(gap, from), end)
+    }
     if to > a.most { end.most = std.num.max(a.most, std.num.max(from, a.flow.ahead)) - from }
     if to > a.most && to > a.flow.ahead { end.fault = cut_short(a.fault) } else if to - from == limit { end.fault = f.verdict(a.text[from..to]) } else if to < f.to { end.fault = cut_short(a.fault) } else if !f.is_last {
         let (what, again) = a.look_after(f)
@@ -510,11 +526,11 @@ priv fn from_wide(units: Vec<u32>) -> Vec<u8> {
 
 /// Read a header of RAR 5 and later. Returns the file if it is about one.
 priv fn Rar.header_50(mut a: Rar) -> Option<RarFile> fails { RarStop } {
-    if !a.flow.peek_raw(7) { fail RarStop.Bad { reason: cut_short(a.fault) } }
+    if !a.flow.peek_raw(7) { fail RarStop.Bad { reason: cut_short(a.why()) } }
     let at = a.flow.at
     let start = RarFields { b: a.text[at..at + 7], at: 4 }
     let size = start.varied()
-    let b = try { a.take(start.at + size)? } catch { _ => fail RarStop.Bad { reason: cut_short(a.fault) } }
+    let b = try { a.take(start.at + size)? } catch { _ => fail RarStop.Bad { reason: cut_short(a.why()) } }
     if std.hash.crc32(b[4..b.len()]) != std.bytes.load_u32_le(b, 0) { fail rar_error("bad header crc") }
     let h = RarFields { b, at: start.at }
     let kind = h.varied()

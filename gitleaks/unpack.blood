@@ -133,7 +133,7 @@ priv fn Detector.unpack_bundle(
                 let name = clean_path(z.entries[i].name)
                 if d.is_skipped(mut s, p, full, name) { continue }
                 // An archive that is too deep isn't read at all.
-                let faulty = !end.fault.is_empty() && !(packing_of(name) is .Some(_) && p.depth + 2 > d.options.max_archive_depth)
+                let faulty = !end.fault.is_empty() && !d.is_too_deep(p, name)
                 let inner = if z.entries[i].empty { Packed { outer: outer.clone(), path: name, text: [], cuts: [], base: 0, end, depth: p.depth + 1 } } else {
                     Packed { outer: outer.clone(), path: name, text: z.stream.text[from..to], cuts: z.stream.cuts, base: from, end, depth: p.depth + 1 }
                 }
@@ -151,7 +151,7 @@ priv fn Detector.unpack_bundle(
             let around = std.mem.replace(mut s.flow, Flow {})
             let under: Vec<Flow> = []
             if end.hold != .None { under.push(around.clone()) } else if !seeks { under.push(Flow { len: base + text.len(), cuts: cuts.to_vec(), gulp: end.gulp }) }
-            let a = Rar { text, flow: Flow { hold: .Buffer, len, base, under, sure: if end.fault.is_empty() { std.u64.MAX } else { end.sure }, most: end.most }, fault: end.fault.clone(), again: end.again.clone(), seeks, sure: end.sure, most: end.most }
+            let a = Rar { text, flow: Flow { hold: .Buffer, len, base, under, sure: if end.fault.is_empty() { std.u64.MAX } else { end.sure }, most: end.most, gaps: [(at, why.clone()) for (at, why) in end.gaps] }, fault: end.fault.clone(), again: end.again.clone(), seeks, sure: end.sure, most: end.most }
             if end.start >= base {
                 a.holders = [f for f in end.holders]
                 a.begin = end.start - base
@@ -169,13 +169,16 @@ priv fn Detector.unpack_bundle(
                 if d.is_skipped(mut s, p, full, name) { continue }
                 if f.version > 0 {
                     let packing = packing_of(name)
-                    let stream = a.unpack(f, packing is .None, packing is .Some(p) && (p.squeeze is .Some(.Xz) || p.bundle is .Some(.Rar)))
+                    let stream = a.unpack(f, packing is .None, if packing is .Some(p) { if p.bundle is .Some(.Rar) { MOST_TRIES } else if p.squeeze is .Some(.Xz) { 1 } else { 0 } } else { 0 })
                     going = d.unpack(mut s, Packed { outer: outer.clone(), path: name, text: stream.text, cuts: stream.cuts, base: 0, end: stream.end.clone(), depth: p.depth + 1 }, origin, mut seen, mut out)
                 } else {
                     let (from, to, end) = a.stored(f)
+                    let unread = d.is_too_deep(p, name)
                     s.flow = std.mem.replace(mut a.flow, Flow {})
                     going = d.unpack(mut s, Packed { outer: outer.clone(), path: name, text: text[from..to], cuts: [], base: from, end, depth: p.depth + 1 }, origin, mut seen, mut out)
                     a.flow = std.mem.replace(mut s.flow, Flow {})
+                    // Whoever read up to a gap also ran into it.
+                    if a.flow.gap_before(f.to) is .Some(gap) && a.flow.at >= gap && !unread { a.flow.gap += 1 }
                 }
             }
             a.take_flow()
@@ -186,6 +189,9 @@ priv fn Detector.unpack_bundle(
     }
     true
 }
+
+/// Whether something in this archive isn't even opened.
+priv fn Detector.is_too_deep(d: Detector, p: Packed, name: [u8]) -> bool { packing_of(name) is .Some(_) && p.depth + 2 > d.options.max_archive_depth }
 
 /// Whether the allowlist names something in the outermost archive.
 priv fn Detector.is_skipped(d: Detector, mut s: Scanner, p: Packed, full: [u8], name: [u8]) -> bool {
