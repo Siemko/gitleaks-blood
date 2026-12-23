@@ -82,13 +82,16 @@ priv const BANNER: str = "\n    ○\n    │╲\n    │ ○\n    ○ ░\n    �
 
 priv fn scan(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Random, gitleaks.FileSys } fails { Quit } {
     let start = std.sys.Clock.now()
+    let limit = std.num.min(std.num.max(m.int("timeout"), 0), 1_000_000_000).to_u64() * 1_000_000_000
     let source: Vec<u8> = b".".to_vec()
     if m.command == "gitleaks detect" || m.command == "gitleaks protect" { source = m.bytes("source") } else if m.command != "gitleaks stdin" && m.args.len() == 1 && !m.args[0].is_empty() {
         source = m.args[0].clone()
     }
     let config = load_config(m, source, console)?
     let base: Vec<u8> = if m.command == "gitleaks stdin" { [] } else { source.clone() }
+    let diagnostics = Diagnostics.start(m, console)?
     let detector = make_detector(m, move config, base, mut console)?
+    if limit > 0 { detector.options.deadline = start + limit }
     let report = Report.plan(m, console)?
 
     let level = console.level
@@ -98,6 +101,12 @@ priv fn scan(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env,
         }
     } else if m.command == "gitleaks dir" || m.has("no-git") { detector.scan_path(source, level) } else { scan_git(m, mut detector, source, console)? }
     console.flush(mut result.logs)
+    if result.is_late {
+        let error = "context deadline exceeded"
+        if m.command == "gitleaks stdin" { fail console.fatal("failed scan input from stdin", error) }
+        let message = if m.command == "gitleaks git" || (m.command == "gitleaks protect") || (m.command == "gitleaks detect" && !m.has("no-git")) { "failed to scan Git repository" } else { "failed scan directory" }
+        console.print(gitleaks.Log { level: .Error, message, fields: [("error", gitleaks.Field.Text { text: error })] })
+    }
 
     if m.has("verbose") {
         let out = std.bytes.Bytes.new()
@@ -106,7 +115,17 @@ priv fn scan(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env,
         write_quietly(1, out.view_of())
     }
     let took = std.sys.Clock.now() - start
-    console.say(.Info, "scanned ~${result.bytes} bytes (${size_text(result.bytes)}) in ${duration_text(took)}")
+    diagnostics.finish(console)
+    let scanned = "scanned ~${result.bytes} bytes (${size_text(result.bytes)})"
+    let count = result.findings.len()
+    if result.is_late {
+        console.say(.Warn, scanned)
+        console.say(.Warn, "partial scan completed in ${duration_text(took)}")
+        console.say(.Warn, if count > 0 { "$count leaks found in partial scan" } else { "no leaks found in partial scan" })
+        report.write(result.findings, detector.config, console)?
+        fail Quit { code: 1 }
+    }
+    console.say(.Info, "$scanned in ${duration_text(took)}")
     if result.findings.is_empty() { console.say(.Info, "no leaks found") } else { console.say(.Warn, "leaks found: ${result.findings.len()}") }
     report.write(result.findings, detector.config, console)?
     if !result.findings.is_empty() { fail Quit { code: (m.int("exit-code") & 255).to_u8() } }

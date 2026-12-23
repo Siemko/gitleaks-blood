@@ -78,7 +78,7 @@ pub fn join_path(dir: [u8], name: [u8]) -> Vec<u8> {
 }
 
 /// Why a path leads nowhere, as Go tells it.
-priv struct BadPath { message: str }
+pub struct BadPath { pub message: str }
 
 priv fn bad_path(what: str, path: [u8], code: i32) -> BadPath {
     BadPath { message: "$what ${std.text.from_utf8_lossy(path)}: ${go_errno(code)}" }
@@ -173,6 +173,27 @@ pub fn relative_path(base: [u8], to: [u8]) -> Vec<u8> {
     if !out.is_empty() && !rest.is_empty() { out.push('/') }
     out.push_bytes(rest)
     out
+}
+
+/// Make a folder and those it is in, like Go's `os.MkdirAll`.
+pub fn make_folders(path: [u8]) needs { std.os.Libc } fails { BadPath } {
+    let known = try { std.os.stat_bytes(path)? } catch {
+        std.os.Errno { .. } => {
+            let end = path.len()
+            while end > 0 && path[end - 1] == '/' { end -= 1 }
+            while end > 0 && path[end - 1] != '/' { end -= 1 }
+            while end > 0 && path[end - 1] == '/' { end -= 1 }
+            if end > 0 { make_folders(path[0..end])? }
+            try { std.os.mkdir_bytes(path, 0o755)? } catch {
+                std.os.Errno { code } => {
+                    let there = try { is_folder(std.os.lstat_bytes(path)?) } catch { std.os.Errno { .. } => false }
+                    if !there { fail bad_path("mkdir", path, code) }
+                },
+            }
+            return
+        },
+    }
+    if !is_folder(known) { fail BadPath { message: "mkdir ${std.text.from_utf8_lossy(path)}: not a directory" } }
 }
 
 /// Whether there is something at `path` that isn't a folder.

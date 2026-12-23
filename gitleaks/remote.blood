@@ -38,7 +38,7 @@ priv fn Platform.name(p: Platform) -> str {
 pub fn find_remote(source: [u8], wanted: Platform, mut logs: Logs) -> Remote needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
     if wanted == .None { return Remote { platform: .None, url: "" } }
     let out = std.bytes.Bytes.new()
-    let run = run_git(["ls-remote", "--quiet", "--get-url"], std.text.from_utf8_lossy(source), mut out)
+    let run = run_git(["ls-remote", "--quiet", "--get-url"], std.text.from_utf8_lossy(source), 0, mut out)
     let problem = run.problem.clone()
     if problem.is_empty() && run.code != 0 { problem = "command failed (${run.code}): exit status ${run.code}, stderr: ${run.errors.trim()}" }
     let site = Site { url: "", host: "" }

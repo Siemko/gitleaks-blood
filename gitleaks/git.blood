@@ -66,11 +66,12 @@ priv struct GitWorker {
     out: Vec<GitOutcome>
 }
 
-/// Run git and take all of its output.
-fn run_git(args: Vec<str>, folder: str, mut out: std.bytes.Bytes) -> GitRun needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// Run git and take all of its output. It is stopped after `limit` nanoseconds, if that isn't 0.
+fn run_git(args: Vec<str>, folder: str, limit: u64, mut out: std.bytes.Bytes) -> GitRun needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let command = std.sys.command("git")
     for arg in args { std.sys.arg(mut command, arg) }
     if folder != "." { command.cwd = folder.clone() }
+    if limit > 0 { std.sys.timeout(mut command, limit) }
     try {
         let child = std.sys.spawn_io(command, git_options(false))?
         let problem = try {
@@ -147,8 +148,8 @@ pub fn Detector.scan_git(d: Detector, source: [u8], scope: GitScope, move logs: 
     if revisions {
         // Reading the commits takes git most of the time, so every core gets some of them.
         let list = std.bytes.Bytes.new()
-        let run = run_git(["-C", folder.clone(), "rev-list", "--all"], ".", mut list)
-        if run.code != 0 || !run.problem.is_empty() {
+        let run = run_git(["-C", folder.clone(), "rev-list", "--all"], ".", d.time_left(), mut list)
+        if d.options.deadline > 0 && std.sys.Clock.now() >= d.options.deadline { d.expired.store(true, .Relaxed) } else if run.code != 0 || !run.problem.is_empty() {
             all.push(GitOutcome { order: 0, part: 0, findings: [], logs: [], commits: [], errors: run.errors, code: run.code, broken: true })
         }
         begin = split_commits(list.view_of(), cores)
@@ -163,7 +164,13 @@ pub fn Detector.scan_git(d: Detector, source: [u8], scope: GitScope, move logs: 
             idle: std.sync.Atomic.new<u64>(0),
             single: !revisions, has_commits,
         }
-        let results = std.tasks.run_workers<(Vec<GitOutcome>, u64)>(cores, |_: u64| -> (Vec<GitOutcome>, u64) { d.work_on_git(board, level) })
+        let watchers: u64 = if d.options.deadline > 0 { 1 } else { 0 }
+        let results = std.tasks.run_workers<(Vec<GitOutcome>, u64)>(cores + watchers, |i: u64| -> (Vec<GitOutcome>, u64) {
+            if i < cores { d.work_on_git(board, level) } else {
+                d.watch(board.done)
+                ([], 0)
+            }
+        })
         let GitBoard { jobs, .. } = move board
         let _ = std.sync.Mutex.into_inner<Vec<GitJob>>(move jobs)
         let bytes: u64 = 0
@@ -172,11 +179,11 @@ pub fn Detector.scan_git(d: Detector, source: [u8], scope: GitScope, move logs: 
             all.append_move(move list)
         }
         all.sort_by(|a: GitOutcome, b: GitOutcome| -> std.Ordering { if a.order == b.order { a.part.cmp(b.part) } else { a.order.cmp(b.order) } })
-        let scan = Scan { findings: [], logs, bytes, commits: 0 }
+        let scan = Scan { findings: [], logs, bytes, commits: 0, is_late: d.is_late() }
         d.finish_git(move all, shown, mut scan)
         return scan
     }
-    let scan = Scan { findings: [], logs, bytes: 0, commits: 0 }
+    let scan = Scan { findings: [], logs, bytes: 0, commits: 0, is_late: d.is_late() }
     d.finish_git(move all, shown, mut scan)
     scan
 }
@@ -220,7 +227,9 @@ priv fn Detector.finish_git(d: Detector, move all: Vec<GitOutcome>, shown: str, 
     if !skipped.is_empty() { scan.logs.say(.Warn, skipped, []) }
     if !advice.is_empty() { scan.logs.say(.Warn, advice, []) }
     if failed { scan.logs.say(.Error, "", [("error", Field.Text { text: "stderr is not empty" })]) }
-    if aborted != 0 {
+    if scan.is_late {
+        scan.logs.say(.Debug, "command aborted", [("error", Field.Text { text: "signal: killed" }), ("cmd", Field.Text { text: shown.clone() })])
+    } else if aborted != 0 {
         scan.logs.say(.Debug, "command aborted", [("error", Field.Text { text: "exit status $aborted" }), ("cmd", Field.Text { text: shown.clone() })])
     }
     scan.commits = commits.len()
@@ -275,6 +284,7 @@ priv fn Detector.work_on_git(d: Detector, board: GitBoard, level: Level) -> (Vec
 priv fn Detector.run_and_scan(d: Detector, mut w: GitWorker, board: GitBoard, order: u64, commits: [u8]) needs { std.sys.Clock, std.sys.Process } {
     let command = std.sys.command("git")
     for arg in board.args { std.sys.arg(mut command, arg) }
+    if d.options.deadline > 0 { std.sys.timeout(mut command, d.time_left()) }
     let part: u64 = 0
     let end = GitOutcome { order, part: 0, findings: [], logs: [], commits: [], errors: "", code: 0, broken: false }
     try {
@@ -296,7 +306,8 @@ priv fn Detector.run_and_scan(d: Detector, mut w: GitWorker, board: GitBoard, or
             }
             ""
         } catch { std.sys.IoError { kind, .. } => io_reason(kind) }
-        d.scan_patch(mut w, board, text.view_of(), order, part)
+        // What is left may end in the middle of a line when the time is over.
+        if !d.is_late() { d.scan_patch(mut w, board, text.view_of(), order, part) }
         let done = std.sys.IoChild.close(move child)?
         end.errors = done.stderr
         end.code = exit_code(done.status)
@@ -308,7 +319,7 @@ priv fn Detector.run_and_scan(d: Detector, mut w: GitWorker, board: GitBoard, or
         },
     }
     end.part = part + 1
-    if end.broken || !end.errors.is_empty() { w.out.push(move end) }
+    if !d.is_late() && (end.broken || !end.errors.is_empty()) { w.out.push(move end) }
 }
 
 /// The places in git's output where it can be cut. Nothing in a file's changes looks like them.
@@ -388,13 +399,14 @@ priv fn Detector.scan_patch(d: Detector, mut w: GitWorker, board: GitBoard, text
 
 /// Scan an archive in the repository, at `revision` or in the index. Tells whether there was
 /// anything to scan.
-priv fn Detector.scan_blob(d: Detector, mut s: Scanner, board: GitBoard, revision: str, origin: Origin, mut out: Vec<Finding>) -> bool needs { std.sys.Process } {
+priv fn Detector.scan_blob(d: Detector, mut s: Scanner, board: GitBoard, revision: str, origin: Origin, mut out: Vec<Finding>) -> bool needs { std.sys.Clock, std.sys.Process } {
     let blob = std.bytes.Bytes.new()
     let code: u8 = 0
     // Without a look into archives only its messages matter.
     if d.options.max_archive_depth > 0 || s.logs.wants(.Debug) {
         let command = std.sys.command("git")
         for arg in ["-C", board.args[1].clone(), "cat-file", "blob", "$revision${std.text.from_utf8_lossy(origin.file)}"] { std.sys.arg(mut command, arg) }
+        if d.options.deadline > 0 { std.sys.timeout(mut command, d.time_left()) }
         try {
             let child = std.sys.spawn_io(command, git_options(false))?
             // What can't be read is as good as the end.

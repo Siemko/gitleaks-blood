@@ -13,6 +13,8 @@ pub struct Scan {
     pub logs: Logs
     pub bytes: u64
     pub commits: u64
+    /// Whether the time was over before the end.
+    pub is_late: bool = false
 }
 
 /// Something to do for a worker.
@@ -62,7 +64,7 @@ priv struct Worker {
 }
 
 /// Scan a file, or every file in a folder. The findings come in the order of the paths.
-pub fn Detector.scan_path(d: Detector, root: [u8], level: Level) -> Scan needs { std.os.Libc, std.tasks.Tasks, FileSys } {
+pub fn Detector.scan_path(d: Detector, root: [u8], level: Level) -> Scan needs { std.os.Libc, std.sys.Clock, std.tasks.Tasks, FileSys } {
     let board = Board { jobs: std.sync.Mutex.new<Vec<Job>>([]), open: std.sync.Atomic.new<u64>(0), done: std.sync.WaitFlag.new() }
     let first = d.worker(level)
     let begin: Vec<Job> = []
@@ -71,7 +73,13 @@ pub fn Detector.scan_path(d: Detector, root: [u8], level: Level) -> Scan needs {
     if !files.is_empty() { begin.push(Job.Files { list: move files }) }
     let count = if begin.is_empty() { 0 } else { std.num.max(std.os.cpu_count(), 1) }
     board.add(move begin)
-    let results = std.tasks.run_workers<(Vec<Outcome>, u64)>(count, |_: u64| -> (Vec<Outcome>, u64) { d.work(board, level) })
+    let watchers: u64 = if d.options.deadline > 0 && count > 0 { 1 } else { 0 }
+    let results = std.tasks.run_workers<(Vec<Outcome>, u64)>(count + watchers, |i: u64| -> (Vec<Outcome>, u64) {
+        if i < count { d.work(board, level) } else {
+            d.watch(board.done)
+            ([], 0)
+        }
+    })
     let Board { jobs, .. } = move board
     let _ = std.sync.Mutex.into_inner<Vec<Job>>(move jobs)
     let Worker { out: all, .. } = move first
@@ -81,7 +89,7 @@ pub fn Detector.scan_path(d: Detector, root: [u8], level: Level) -> Scan needs {
         all.append_move(move list)
     }
     all.sort_by(|a: Outcome, b: Outcome| -> std.Ordering { compare_paths(a.path, b.path) })
-    let scan = Scan { findings: [], logs: Logs.new(level), bytes, commits: 0 }
+    let scan = Scan { findings: [], logs: Logs.new(level), bytes, commits: 0, is_late: d.is_late() }
     for o in move all {
         let Outcome { findings, logs, .. } = move o
         scan.logs.list.append_move(move logs)
@@ -120,7 +128,7 @@ priv fn Detector.work(d: Detector, board: Board, level: Level) -> (Vec<Outcome>,
         }
         match move job {
             .Folder { path } => board.add(d.list(mut w, path)),
-            .Files { list } => for f in list { d.scan_file(mut w, f) },
+            .Files { list } => for f in list { if !d.is_late() { d.scan_file(mut w, f) } },
         }
         board.finish()
     }
@@ -266,14 +274,33 @@ priv fn read_open(fd: std.os.Fd, mut text: Vec<u8>) -> u64 needs { std.os.Libc }
 }
 
 /// Scan what comes in on standard input.
-pub fn Detector.scan_stdin(d: Detector, level: Level) -> Scan needs { std.os.Libc } fails { std.os.Errno } {
-    let w = d.worker(level)
-    let len = read_whole(b"/dev/stdin", mut w.text)?
+pub fn Detector.scan_stdin(d: Detector, level: Level) -> Scan needs { std.os.Libc, std.sys.Clock, std.tasks.Tasks } fails { std.os.Errno } {
+    let text: Vec<u8> = Vec.filled(256 * 1024, 0u8)
+    let len = read_whole(b"/dev/stdin", mut text)?
+    let all: [u8] = text[0..len]
+    let done = std.sync.WaitFlag.new()
+    let watchers: u64 = if d.options.deadline > 0 { 1 } else { 0 }
+    // The watcher comes first, so that nothing is scanned when the time is over already.
+    if watchers > 0 && std.sys.Clock.now() >= d.options.deadline { d.expired.store(true, .Relaxed) }
+    let results = std.tasks.run_workers<(Vec<Finding>, Vec<Log>, u64)>(1 + watchers, |i: u64| -> (Vec<Finding>, Vec<Log>, u64) {
+        if i > 0 {
+            d.watch(done)
+            return ([], [], 0)
+        }
+        let s = d.scanner(level)
+        let findings: Vec<Finding> = []
+        d.scan_text(mut s, all, Origin {}, mut findings)
+        done.notify_all()
+        let Scanner { logs, bytes, .. } = move s
+        (findings, logs.list, bytes)
+    })
+    let scan = Scan { findings: [], logs: Logs.new(level), bytes: 0, commits: 0, is_late: d.is_late() }
     let findings: Vec<Finding> = []
-    d.scan_text(mut w.scanner, w.text[0..len], Origin {}, mut findings)
-    let Worker { scanner, .. } = move w
-    let Scanner { logs, bytes, .. } = move scanner
-    let scan = Scan { findings: [], logs, bytes, commits: 0 }
+    for (found, logs, bytes) in move results {
+        findings.append_move(move found)
+        scan.logs.list.append_move(move logs)
+        scan.bytes += bytes
+    }
     d.keep(move findings, mut scan)
     scan
 }
@@ -295,6 +322,7 @@ fn Detector.scan_stream(d: Detector, mut s: Scanner, text: [u8], cuts: [u64], ba
     let fault = end.fault.clone()
     let chunk = std.num.min(CHUNK, end.gulp)
     while true {
+        if d.is_late() { return at > 0 }
         let late = false
         if ahead == at {
             reads.len = text.len()

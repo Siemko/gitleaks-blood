@@ -1,0 +1,42 @@
+/// The `--diagnostics` option. Its files come from the Go runtime, which isn't here, so it only
+/// checks what was asked for and says that there won't be any.
+namespace gitleaks_cli
+
+pub struct Diagnostics { is_on: bool }
+
+pub fn Diagnostics.start(m: Matches, console: Console) -> Diagnostics needs { std.os.Libc, std.sys.Clock, gitleaks.FileSys } fails { Quit } {
+    let typed = m.text("diagnostics")
+    if typed.is_empty() { return Diagnostics { is_on: false } }
+    let kinds = typed.split(",")
+    let folder = m.bytes("diagnostics-dir")
+    if typed == "http" {
+        if !folder.is_empty() { fail console.fatal("Error initializing diagnostics", "the diagnostics directory should not be set in http mode") }
+    } else {
+        if folder.is_empty() {
+            folder = gitleaks.working_dir()
+            console.say(.Debug, "No diagnostics directory specified, using current directory: ${std.text.from_utf8_lossy(folder)}")
+        }
+        try { gitleaks.make_folders(folder)? } catch {
+            gitleaks.BadPath { message } => fail console.fatal("Error initializing diagnostics", "failed to create diagnostics directory: $message"),
+        }
+        console.say(.Debug, "Diagnostics enabled: $typed")
+        console.say(.Debug, "Diagnostics output directory: ${std.text.from_utf8_lossy(gitleaks.absolute_path(folder))}")
+    }
+    console.say(.Info, "Starting diagnostics...")
+    for kind in kinds {
+        let name = std.text.trim(kind)
+        match name {
+            "cpu" | "mem" | "trace" => console.say(.Warn, "Diagnostics type $name isn't available in this build of gitleaks, no file will be written"),
+            "http" => {
+                if kinds.len() > 1 { fail console.fatal("Failed to start diagnostics", "other diagnostics modes should not be enabled when http mode is enabled") }
+                console.say(.Warn, "Diagnostics type http isn't available in this build of gitleaks, no server will be started")
+            },
+            _ => console.say(.Warn, "Unknown diagnostics type: $name"),
+        }
+    }
+    Diagnostics { is_on: true }
+}
+
+pub fn Diagnostics.finish(d: Diagnostics, console: Console) needs { std.os.Libc, std.sys.Clock } {
+    if d.is_on { console.say(.Debug, "Finalizing diagnostics...") }
+}

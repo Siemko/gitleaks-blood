@@ -13,6 +13,8 @@ pub struct Options {
     pub ignore_gitleaks_allow: bool = false
     /// The percentage of every secret to hide.
     pub redact: u64 = 0
+    /// When to stop, on the clock of `std.sys.Clock.now`. 0 is never.
+    pub deadline: u64 = 0
 }
 
 pub struct Detector {
@@ -33,6 +35,8 @@ pub struct Detector {
     priv words: Words
     /// The active rules for every word. The words after these are letters that need care.
     priv word_rules: Vec<Vec<u32>>
+    /// Set once the deadline has passed.
+    priv expired: std.sync.Atomic<bool>
 }
 
 /// Where a piece of text comes from.
@@ -105,6 +109,7 @@ pub fn Detector.with_rules(move config: Config, move options: Options, rules: Ve
     Detector {
         config: move config, options, ignored: Set.new<Vec<u8>>(), baseline: .None, baseline_path: "", remote: .None, active: rules.clone(),
         plain_words: plain, words: Words.new(list), word_rules,
+        expired: std.sync.Atomic.new<bool>(false),
     }
 }
 
@@ -112,6 +117,28 @@ pub fn Detector.scanner(d: Detector, level: Level) -> Scanner {
     let places: Vec<Vec<u32>> = []
     for _ in d.active { places.push([]) }
     Scanner { logs: Logs.new(level), bytes: 0, tools: [], slots: Vec.filled(d.config.patterns, 0u32), hits: [], places, place: .None }
+}
+
+/// Whether there is no time left.
+fn Detector.is_late(d: Detector) -> bool { d.expired.load(.Relaxed) }
+
+/// How long until the deadline, or 0 if there is none.
+fn Detector.time_left(d: Detector) -> u64 needs { std.sys.Clock } {
+    if d.options.deadline == 0 { return 0 }
+    let now = std.sys.Clock.now()
+    if now < d.options.deadline { d.options.deadline - now } else { 1 }
+}
+
+/// Wait until the work is done or the time is over.
+fn Detector.watch(d: Detector, done: std.sync.WaitFlag) needs { std.sys.Clock } {
+    while !done.is_set() {
+        if std.sys.Clock.now() >= d.options.deadline {
+            d.expired.store(true, .Relaxed)
+            done.notify_all()
+            return
+        }
+        let _ = done.wait_timeout(d.time_left())
+    }
 }
 
 /// The tool for a pattern. There is none if the pattern is bad, which the config was checked for.
@@ -245,6 +272,10 @@ priv fn Detector.run_rules(
         for rule in d.word_rules[word.to_u64()] { s.places[rule.to_u64()].push(start) }
     }
     for i in 0..d.active.len() {
+        if d.is_late() {
+            s.places[i].clear()
+            continue
+        }
         let rule = d.config.rules[d.active[i]]
         if !rule.keywords.is_empty() && s.places[i].is_empty() { continue }
         let places = std.mem.take(mut s.places[i])
