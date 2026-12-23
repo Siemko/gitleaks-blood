@@ -182,4 +182,7 @@ fn is_space(c: u32) -> bool {
 }
 
 /// The shortest decimal that reads back as `v`.
-fn go_f32(v: f32) -> str { std.text.show(v) }
+fn go_f32(v: f32) -> str {
+    let text = std.text.show(v)
+    if text.ends_with(".0") { text[0..text.len() - 2].clone() } else { text }
+}

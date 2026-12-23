@@ -29,7 +29,7 @@ priv fn run_program() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sy
     }
 }
 
-priv fn run(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, gitleaks.FileSys } fails { Misuse, Quit } {
+priv fn run(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, gitleaks.FileSys } fails { Misuse, Quit } {
     if m.has("help") { return print_help(m.command) }
     if m.has("version") { return write_quietly(1, "gitleaks version ${gitleaks.VERSION}\n") }
     if m.command == "gitleaks" || m.command == "gitleaks completion" { return print_help(m.command) }
@@ -71,7 +71,7 @@ priv fn print_help(command: str) needs { std.os.Libc } { write_quietly(1, "${abo
 
 priv const BANNER: str = "\n    ○\n    │╲\n    │ ○\n    ○ ░\n    ░    gitleaks\n\n"
 
-priv fn scan(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, gitleaks.FileSys } fails { Quit } {
+priv fn scan(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, gitleaks.FileSys } fails { Quit } {
     let start = std.sys.Clock.now()
     let source: Vec<u8> = b".".to_vec()
     if m.command == "gitleaks detect" || m.command == "gitleaks protect" { source = m.bytes("source") } else if m.command != "gitleaks stdin" && m.args.len() == 1 && !m.args[0].is_empty() {
@@ -87,7 +87,7 @@ priv fn scan(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env,
         try { detector.scan_stdin(level)? } catch {
             std.os.Errno { code } => fail console.fatal("failed scan input from stdin", "read /dev/stdin: ${gitleaks.go_errno(code)}"),
         }
-    } else { detector.scan_path(source, level) }
+    } else if m.command == "gitleaks dir" || m.has("no-git") { detector.scan_path(source, level) } else { scan_git(m, mut detector, source, console)? }
     console.flush(mut result.logs)
 
     if m.has("verbose") {
@@ -101,6 +101,22 @@ priv fn scan(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env,
     if result.findings.is_empty() { console.say(.Info, "no leaks found") } else { console.say(.Warn, "leaks found: ${result.findings.len()}") }
     report.write(result.findings, detector.config, console)?
     if !result.findings.is_empty() { fail Quit { code: (m.int("exit-code") & 255).to_u8() } }
+}
+
+priv fn scan_git(m: Matches, mut detector: gitleaks.Detector, source: [u8], console: Console) -> gitleaks.Scan needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Quit } {
+    let changes = m.command == "gitleaks protect" || m.has("staged") || m.has("pre-commit")
+    let logs = gitleaks.Logs.new(console.level)
+    if !changes {
+        let name = m.text("platform")
+        let platform = gitleaks.Platform.parse(name) ?? fail console.fatal("", "invalid scm platform value: $name")
+        detector.remote = .Some(gitleaks.find_remote(source, platform, mut logs))
+    }
+    let scope: gitleaks.GitScope = if changes { .Changes { staged: m.has("staged") } } else { .History { options: m.text("log-opts") } }
+    try { detector.scan_git(source, scope, move logs)? } catch {
+        gitleaks.NoGit { message } => fail console.fatal(
+            if changes { "could not create Git diff cmd" } else if m.command == "gitleaks detect" { "could not create Git cmd" } else { "could not create Git log cmd" }, message,
+        ),
+    }
 }
 
 /// Find the config: the option, two variables, the folder to scan, or else the built-in one.

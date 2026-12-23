@@ -5,6 +5,6 @@ Package {
     version: "8.30.1"
     entry: "gitleaks_cli.main"
     caps: [.Env, .Fs, .Process, .Stdio, .Clock, .Scheduler]
-    deps: [Dep { name: "gitleaks", caps: [.Fs], allow_ffi: true }]
+    deps: [Dep { name: "gitleaks", caps: [.Env, .Fs, .Process], allow_ffi: true }]
     ffi: Ffi {}
 }

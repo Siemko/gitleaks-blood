@@ -7,7 +7,7 @@ Package {
         Dep { name: "regex", source: .Blood }
         Dep { name: "toml", source: .Blood }
     ]
-    caps: [.Fs]
-    test_caps: [.Env, .Fs]
+    caps: [.Env, .Fs, .Process]
+    test_caps: [.Env, .Fs, .Process]
     ffi: Ffi { symbols: ["getcwd", "readlink"] }
 }

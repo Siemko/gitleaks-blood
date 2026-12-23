@@ -224,7 +224,18 @@ priv fn Detector.scan_file(d: Detector, mut w: Worker, f: FileJob) needs { std.o
     }
     if w.scanner.logs.wants(.Trace) { w.scanner.logs.say(.Trace, "scanning path", [text_field("path", origin.file)]) }
     let findings: Vec<Finding> = []
-    let len = try { read_whole(origin.file, mut w.text)? } catch {
+    let packing = packing_of(origin.file)
+    let len = try {
+        // Files that can't be opened get no further.
+        if packing is .Some(_) {
+            std.os.close_quiet(std.os.open_bytes(origin.file, std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?)
+            w.scanner.logs.say(
+                if d.options.max_archive_depth != 0 { .Warn } else { .Trace }, "skipping archive: exceeds max archive depth",
+                [text_field("path", origin.file), plain_field("max_archive_depth", "${d.options.max_archive_depth}")],
+            )
+            0
+        } else { read_whole(origin.file, mut w.text)? }
+    } catch {
         std.os.Errno { code } => {
             if code == std.os.EACCES || code == std.os.EPERM {
                 w.scanner.logs.say(.Warn, "skipping file: permission denied", [text_field("path", origin.file)])

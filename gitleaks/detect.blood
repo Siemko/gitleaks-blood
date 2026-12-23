@@ -24,6 +24,8 @@ pub struct Detector {
     pub baseline: Option<Vec<Finding>>
     /// Never scanned.
     pub baseline_path: str
+    /// Where the repository is on the web, for links.
+    pub remote: Option<Remote>
     /// The rules to run, by place.
     priv active: Vec<u64>
     /// Whether text with a letter such as the Kelvin sign is the only text that needs care.
@@ -99,7 +101,7 @@ pub fn Detector.with_rules(move config: Config, move options: Options, rules: Ve
     }
     for odd in odd_letters() { list.push(odd.clone()) }
     Detector {
-        config: move config, options, ignored: Set.new<Vec<u8>>(), baseline: .None, baseline_path: "", active: rules.clone(),
+        config: move config, options, ignored: Set.new<Vec<u8>>(), baseline: .None, baseline_path: "", remote: .None, active: rules.clone(),
         plain_words: plain, words: Words.new(list), word_rules,
     }
 }
@@ -680,6 +682,7 @@ pub fn Detector.accepts(d: Detector, mut f: Finding, mut logs: Logs) -> bool {
         logs.say(.Debug, "skipping finding: baseline", [text_field("finding", f.secret), text_field("fingerprint", f.fingerprint)])
         return false
     }
+    if d.remote is .Some(r) { f.link = r.link(f) }
     true
 }
 
