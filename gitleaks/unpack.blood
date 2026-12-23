@@ -37,7 +37,7 @@ fn Detector.unpack(d: Detector, mut s: Scanner, p: Packed, origin: Origin, mut s
     let .Some(squeeze) = packing.squeeze else { return d.unpack_bundle(mut s, p, full, p.text, p.cuts, p.base, p.end, packing, origin, mut seen, mut out) }
     let len = if p.text.len() > p.end.most { squeeze.last_read(s.flow, p) } else if !p.end.fault.is_empty() && p.end.sure < p.text.len() { squeeze.last_sure(s.flow, p) } else { p.text.len() }
     let stream = unsqueeze(squeeze, p.text[0..len], s.flow, p.cuts, p.base, p.end)
-    if p.end.hold != .None { s.flow.go_to(p.base + p.text.len(), READ_AHEAD) }
+    if p.end.hold != .None { s.flow.feed(squeeze, p.text, p.base) }
     if packing.bundle is .Some(b) {
         // These have to be read from the end, which isn't possible here.
         if b == .Zip || b == .SevenZip { return false }
@@ -82,11 +82,12 @@ priv fn Detector.unpack_bundle(
             }
         },
         .Zip => {
+            // It is copied first.
+            if end.hold != .None { s.flow.go_to(base + text.len(), COPY_SIZE) }
             if !end.fault.is_empty() {
                 s.logs.say(.Error, "could not copy archive file", [text_field("path", full)])
                 return true
             }
-            if end.hold != .None { s.flow.go_to(base + text.len(), COPY_SIZE) }
             let .Some(entries) = read_zip(text) else { return false }
             for e in entries {
                 if e.folder { continue }
@@ -103,12 +104,12 @@ priv fn Detector.unpack_bundle(
             }
         },
         .SevenZip => {
+            // It is copied first, and its own groups are read on their own.
+            if end.hold != .None { s.flow.go_to(base + text.len(), COPY_SIZE) }
             if !end.fault.is_empty() {
                 s.logs.say(.Error, "could not copy archive file", [text_field("path", full)])
                 return true
             }
-            // It is copied first, and its own groups are read on their own.
-            if end.hold != .None { s.flow.go_to(base + text.len(), COPY_SIZE) }
             let around = std.mem.replace(mut s.flow, Flow {})
             defer { s.flow = move around }
             let z = read_seven(text) ?? return false
@@ -143,11 +144,11 @@ priv fn Detector.unpack_bundle(
         .Rar => {
             // Only plain files can be skipped in without reading.
             let seeks = p.depth == 0 && packing.squeeze is .None && end.gulp == std.u64.MAX
-            let len = if text.len() > end.most { last_read(s.flow, cuts, base, text.len(), end, 0, READ_AHEAD) } else { text.len() }
+            let len = text.len()
             let around = std.mem.replace(mut s.flow, Flow {})
             let under: Vec<Flow> = []
             if end.hold != .None { under.push(around.clone()) } else if !seeks { under.push(Flow { len: base + text.len(), cuts: cuts.to_vec(), gulp: end.gulp }) }
-            let a = Rar { text: text[0..len], flow: Flow { hold: .Buffer, len, base, under }, fault: end.fault.clone(), seeks, sure: end.sure }
+            let a = Rar { text, flow: Flow { hold: .Buffer, len, base, under, sure: if end.fault.is_empty() { std.u64.MAX } else { end.sure }, most: end.most }, fault: end.fault.clone(), seeks, sure: end.sure, most: end.most }
             if end.start >= base {
                 a.holders = [f for f in end.holders]
                 a.begin = end.start - base
@@ -164,7 +165,8 @@ priv fn Detector.unpack_bundle(
                 let name = clean_path(f.name)
                 if d.is_skipped(mut s, p, full, name) { continue }
                 if f.version > 0 {
-                    let stream = a.unpack(f, packing_of(name) is .None)
+                    let packing = packing_of(name)
+                    let stream = a.unpack(f, packing is .None, packing is .Some(p) && p.squeeze is .Some(.Xz))
                     going = d.unpack(mut s, Packed { outer: outer.clone(), path: name, text: stream.text, cuts: stream.cuts, base: 0, end: stream.end.clone(), depth: p.depth + 1 }, origin, mut seen, mut out)
                 } else {
                     let (from, to, end) = a.stored(f)
@@ -203,16 +205,6 @@ priv fn unsqueeze(kind: Squeeze, input: [u8], flow: Flow, cuts: [u64], base: u64
         .Lz4 => .Some(unlz4(input, fault)),
         .Snappy => .Some(unsnappy(input, fault, false)),
         .MinLz => .Some(unsnappy(input, fault, true)),
-    }
-}
-
-/// How much is read at once to unpack a file. Nothing for what reads just what it needs.
-priv fn Squeeze.step(kind: Squeeze) -> Option<u64> {
-    match kind {
-        .Zstd | .Lz4 | .Snappy | .MinLz => .None,
-        .Xz => .Some(XZ_INPUT),
-        .Brotli => .Some(BROTLI_INPUT),
-        _ => .Some(READ_AHEAD),
     }
 }
 

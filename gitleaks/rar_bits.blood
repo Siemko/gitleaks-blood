@@ -34,6 +34,8 @@ struct RarFeed {
     fault: str = ""
     /// What comes after the data. Empty for the end of the file.
     stop: str = ""
+    /// What is said when it is read again after that.
+    again: str = ""
     /// Whether it can't be read without a password.
     locked: bool = false
 }
@@ -44,7 +46,7 @@ fn RarFeed.whole(len: u64) -> RarFeed { RarFeed { flow: Flow { at: 0, ahead: len
 fn RarFeed.pull(mut f: RarFeed) -> u64 fails { RarStop } {
     if f.flow.at >= f.end {
         if f.stop.is_empty() { fail RarStop.Eof }
-        fail RarStop.Bad { reason: f.stop.clone() }
+        fail RarStop.Bad { reason: std.mem.replace(mut f.stop, f.again.clone()) }
     }
     let want = f.end - f.flow.at
     if f.flow.ahead <= f.flow.at && !f.flow.peek_raw(want) && (want <= RAR_BUFFER || f.flow.ahead <= f.flow.at) {

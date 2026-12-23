@@ -682,7 +682,7 @@ test "RAR files unpack to what was packed" {
                 let f = try { a.next()? } catch { _ => fail BadCase { why: "$name: broken" } } ?? break
                 let part = ""
                 if f.version > 0 {
-                    let s = a.unpack(f, false)
+                    let s = a.unpack(f, false, false)
                     part = "${s.text.len()} ${std.hash.crc32(s.text)}${s.end.fault}"
                 } else {
                     let (from, to, end) = a.stored(f)

@@ -4,6 +4,7 @@ namespace gitleaks
 /// The name comes after this much at most, in archives that unpack themselves.
 priv const MOST_BEFORE: u64 = 0x100000
 priv const MOST_RAR_WINDOW: u64 = 0x10_0000_0000
+priv const RAR_ENDED: str = "rardecode: unexpected end of archive"
 priv const NEED_NAME: str = "filename required for multi volume archive"
 priv const NEED_PASSWORD: str = "archived files encrypted, password required"
 
@@ -39,6 +40,8 @@ struct Rar {
     seeks: bool
     /// A read that runs into the fault gets nothing after this place.
     sure: u64 = std.u64.MAX
+    /// A read that goes past this place gets nothing at all.
+    most: u64 = std.u64.MAX
     /// The filters of the xz file it is in, and where what they work on starts.
     holders: Vec<Filter> = []
     begin: u64 = 0
@@ -151,27 +154,38 @@ fn Rar.take_flow(mut a: Rar) {
 }
 
 /// What comes after the data of a file that goes on elsewhere.
-priv fn Rar.look_after(mut a: Rar, f: RarFile) -> str {
+priv fn Rar.look_after(mut a: Rar, f: RarFile) -> (str, str) {
     let flow = a.flow.clone()
     let before = (a.solid, a.volumes, a.locked)
-    let what = try {
+    let (what, again) = ("", "")
+    try {
         a.skip_to(f.to)?
-        let _ = a.next_part()?
-        "rardecode: invalid file block"
+        what = a.look_on()
+        again = a.look_on()
     } catch {
-        RarStop.Bad { reason } => reason,
-        _ => "rardecode: unexpected end of archive",
+        RarStop.Bad { reason } => { what = reason },
+        _ => { what = RAR_ENDED },
     }
     a.flow = move flow
     a.solid = before.0
     a.volumes = before.1
     a.locked = before.2
-    what
+    (what, again)
+}
+
+priv fn Rar.look_on(mut a: Rar) -> str {
+    try {
+        let _ = a.next_part()?
+        "rardecode: invalid file block"
+    } catch {
+        RarStop.Bad { reason } => reason,
+        _ => RAR_ENDED,
+    }
 }
 
 priv fn Rar.feed(mut a: Rar, f: RarFile) -> RarFeed {
-    let stop = if f.is_last { "" } else { a.look_after(f) }
-    RarFeed { flow: std.mem.replace(mut a.flow, Flow {}), end: f.to, fault: a.fault.clone(), stop, locked: f.locked }
+    let (stop, again) = if f.is_last { ("", "") } else { a.look_after(f) }
+    RarFeed { flow: std.mem.replace(mut a.flow, Flow {}), end: f.to, fault: a.fault.clone(), stop, again, locked: f.locked }
 }
 
 /// Start to unpack the current file.
@@ -187,10 +201,16 @@ priv fn RarFile.verdict(f: RarFile, text: [u8]) -> str {
     if f.sum is .Some(sum) && std.hash.crc32(text) != sum { "rardecode: bad file checksum" } else { "" }
 }
 
+/// What is said when the data ends before `limit`.
+priv fn RarFile.ended(f: RarFile, limit: u64, text: [u8]) -> str {
+    if limit < std.u64.MAX { "rardecode: decoded file too short" } else { f.verdict(text) }
+}
+
 priv fn RarFile.limit(f: RarFile) -> u64 { if f.known && f.size >= 0 { f.size.to_u64() } else { std.u64.MAX } }
 
-/// Unpack the current file. With `plain`, only the first part of one that isn't text.
-fn Rar.unpack(mut a: Rar, f: RarFile, plain: bool) -> Stream {
+/// Unpack the current file. With `plain`, only the first part of one that isn't text. With `twice` it is read again after
+/// a mistake, which xz does.
+fn Rar.unpack(mut a: Rar, f: RarFile, plain: bool, twice: bool) -> Stream {
     let s = Stream {}
     try { a.start()? } catch {
         RarStop.Bad { reason } => { s.end.fault = reason },
@@ -206,10 +226,16 @@ fn Rar.unpack(mut a: Rar, f: RarFile, plain: bool) -> Stream {
         let piece = try { a.unpacker.next(a.text)? } catch {
             RarStop.Bad { reason } => {
                 s.end.fault = reason
+                if twice && !s.text.is_empty() {
+                    try { let _ = a.unpacker.next(a.text)? } catch {
+                        RarStop.Bad { reason } => { s.end.again = reason },
+                        _ => { s.end.again = f.ended(limit, s.text) },
+                    }
+                }
                 break
             },
             _ => {
-                s.end.fault = if limit < std.u64.MAX { "rardecode: decoded file too short" } else { f.verdict(s.text) }
+                s.end.fault = f.ended(limit, s.text)
                 break
             },
         }
@@ -227,7 +253,7 @@ fn Rar.unpack(mut a: Rar, f: RarFile, plain: bool) -> Stream {
 
 /// Where the current file is, when it isn't packed, and how reading it ends.
 fn Rar.stored(mut a: Rar, f: RarFile) -> (u64, u64, End) {
-    let len = a.text.len()
+    let len = std.num.min(a.text.len(), a.flow.len)
     let limit = f.limit()
     let from = std.num.min(f.from, len)
     let end = End { hold: .Buffer }
@@ -245,8 +271,13 @@ fn Rar.stored(mut a: Rar, f: RarFile) -> (u64, u64, End) {
         return (from, from, end)
     }
     let to = std.num.min(std.num.min(f.to, len), from.saturating_add(limit))
-    if to - from == limit { end.fault = f.verdict(a.text[from..to]) } else if to < f.to { end.fault = cut_short(a.fault) } else if !f.is_last { end.fault = a.look_after(f) } else {
-        end.fault = if limit < std.u64.MAX { "rardecode: decoded file too short" } else { f.verdict(a.text[from..to]) }
+    if to > a.most { end.most = std.num.max(a.most, std.num.max(from, a.flow.ahead)) - from }
+    if to > a.most && to > a.flow.ahead { end.fault = cut_short(a.fault) } else if to - from == limit { end.fault = f.verdict(a.text[from..to]) } else if to < f.to { end.fault = cut_short(a.fault) } else if !f.is_last {
+        let (what, again) = a.look_after(f)
+        end.fault = what
+        end.again = again
+    } else {
+        end.fault = f.ended(limit, a.text[from..to])
     }
     if to < f.to {
         if a.sure < std.u64.MAX { end.sure = std.num.max(a.sure, std.num.max(from, a.flow.ahead)) - from }
