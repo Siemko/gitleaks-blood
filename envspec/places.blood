@@ -73,43 +73,61 @@ fn units(text: [u8]) -> u64 {
 pub struct Places {
     /// Where every line starts, in bytes and in units.
     lines: Vec<(u32, u32)>
+    /// Whether every character is one byte.
+    ascii: bool
+    /// The line that was found last, where the next search starts.
+    line: u64
 }
 
 pub fn File.places(f: File) -> Places { Places.new(f.text) }
 
 fn Places.new(text: str) -> Places {
     let lines: Vec<(u32, u32)> = [(0, 0)]
+    let ascii = std.bytes.find_non_ascii(text, 0, text.len()) == text.len()
     let (from, count): (u64, u64) = (0, 0)
     while true {
         let at = std.bytes.find_byte(text, from, text.len(), '\n')
-        if at == text.len() { return Places { lines } }
-        count += units(text[from..at + 1])
+        if at == text.len() { return Places { lines, ascii, line: 0 } }
+        count += if ascii { at + 1 - from } else { units(text[from..at + 1]) }
         from = at + 1
         lines.push((from.to_u32(), count.to_u32()))
     }
-    Places { lines }
+    Places { lines, ascii, line: 0 }
 }
 
 /// The place of a byte in `File.text`.
-pub fn File.place(f: File, places: Places, at: u32) -> Place {
+pub fn File.place(f: File, mut places: Places, at: u32) -> Place {
     let p = places.find(f.text, at.to_u64())
     p.offset += breaks_before(f.breaks, at.to_u64())
     p
 }
 
-fn Places.find(p: Places, text: str, at: u64) -> Place {
-    let (lo, hi): (u64, u64) = (0, p.lines.len())
+fn Places.find(mut p: Places, text: str, at: u64) -> Place {
+    let lo = p.line
+    let n = p.lines.len()
+    if p.lines[lo].0.to_u64() > at { lo = 0 }
+    // Mostly it is this line or one of the next.
+    let step: u64 = 1
+    while lo + step < n && p.lines[lo + step].0.to_u64() <= at {
+        lo += step
+        step *= 2
+    }
+    let hi = std.num.min(lo + step, n)
     while lo + 1 < hi {
         let mid = (lo + hi) / 2
         if p.lines[mid].0.to_u64() <= at { lo = mid } else { hi = mid }
     }
+    p.line = lo
     let (from, count) = p.lines[lo]
-    let extra = units(text[from.to_u64()..at])
+    // A line with as many units as bytes has nothing special.
+    let plain = p.ascii || (lo + 1 < n && p.lines[lo + 1].0 - from == p.lines[lo + 1].1 - count)
+    let extra = if plain { at - from.to_u64() } else { units(text[from.to_u64()..at]) }
     Place { offset: count.to_u64() + extra, line: lo + 1, column: extra + 1 }
 }
 
 fn syntax_error(text: str, at: u64, wanted: Vec<str>) -> SyntaxError {
-    let start = Places.new(text).find(text, at)
+    let places = Places.new(text)
+    let start = places.find(text, at)
     let expected = wanted.clone()
     expected.sort_by { (a: str, b: str) -> std.Ordering => a.cmp(b) }
     let message = "Expected "

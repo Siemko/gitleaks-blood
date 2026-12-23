@@ -10,7 +10,7 @@ priv struct Writer {
 
 /// Everything in the file as JSON, with places in the text that was given.
 pub fn File.to_json(f: File) -> str {
-    let w = Writer { out: "", text: f.text.clone(), breaks: f.breaks.clone(), places: f.places() }
+    let w = Writer { out: std.text.with_capacity(f.text.len() * 16 + 64), text: f.text.clone(), breaks: f.breaks.clone(), places: f.places() }
     w.out.push("{\"contents\":[")
     for i in 0..f.contents.len() {
         if i > 0 { w.out.push(",") }
@@ -26,17 +26,19 @@ pub fn File.to_json(f: File) -> str {
         }
     }
     w.out.push("]}")
-    w.out.clone()
+    let Writer { out, .. } = w
+    out
 }
 
 fn push_quoted(mut out: str, text: str) {
     out.push("\"")
     let from: u64 = 0
-    for i in 0..text.len() {
-        let b = text.byte(i)
-        if b >= 32 && b != '"' && b != '\\' { continue }
+    while true {
+        let i = std.json.find_escape(text, from)
+        if i >= text.len() { break }
         out.push(text[from..i])
         from = i + 1
+        let b = text.byte(i)
         match b {
             '"' => out.push("\\\""),
             '\\' => out.push("\\\\"),
@@ -65,7 +67,9 @@ fn hex(code: u32, width: u64, digits: str) -> str {
 }
 
 priv fn Writer.key(mut w: Writer, name: str, text: str) {
-    w.out.push("\"$name\":")
+    w.out.push("\"")
+    w.out.push(name)
+    w.out.push("\":")
     push_quoted(mut w.out, text)
 }
 
@@ -82,7 +86,13 @@ priv fn Writer.span(mut w: Writer, span: Option<Span>, more: bool) {
 priv fn Writer.place(mut w: Writer, at: u32) {
     let p = w.places.find(w.text, at.to_u64())
     p.offset += breaks_before(w.breaks, at.to_u64())
-    w.out.push("{\"offset\":${p.offset},\"line\":${p.line},\"column\":${p.column}}")
+    w.out.push("{\"offset\":")
+    w.out.push_u64(p.offset)
+    w.out.push(",\"line\":")
+    w.out.push_u64(p.line)
+    w.out.push(",\"column\":")
+    w.out.push_u64(p.column)
+    w.out.push("}")
 }
 
 priv fn Writer.scalar(mut w: Writer, s: Static) {

@@ -53,7 +53,7 @@ fn summary(text: str) -> str needs { std.sys.Process } {
                 .Call(c) => c.span,
                 .Args(l) | .Object(l) | .Array(l) => l.span,
             }
-            if at is .Some(s) { span = "${f.place(places, s.start).offset} ${f.place(places, s.end).offset}" }
+            if at is .Some(s) { span = "${f.place(mut places, s.start).offset} ${f.place(mut places, s.end).offset}" }
         }
         out.push("\n${i.key} ${show_value(i.value())} ${show(value)} ${show(.Text(i.description()))} $span${show_decorators(i.decorators())}")
     }
