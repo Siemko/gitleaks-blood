@@ -697,3 +697,9 @@ test "RAR files unpack to what was packed" {
         }
     }
 }
+
+test "bcrypt makes the hashes that others do" {
+    let salt: Vec<u8> = [0x10, 0x41, 0x04, 0x10, 0x41, 0x04, 0x10, 0x41, 0x04, 0x10, 0x41, 0x04, 0x10, 0x41, 0x04, 0x10]
+    std.test.assert_eq_str("three characters", bcrypt_with(b"U*U", salt, 5), "$$2a$$05$$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW")
+    std.test.assert_eq_str("four characters", bcrypt_with(b"U*U*", salt, 5), "$$2a$$05$$CCCCCCCCCCCCCCCCCCCCC.VGOzA784oUp/Z0DY336zx7pLYAy0lwK")
+}
