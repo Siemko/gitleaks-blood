@@ -403,8 +403,8 @@ fn GoPrinter.print(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32) {
     if verb == 'T' { return p.string(std.bytes.of_str(v.type_name())) }
     if verb == 'w' || verb == 'p' {
         match v {
-            .List { .. } | .Dict(_) | .Words(_) | .Finding { .. } | .NoFragment => {
-                if verb == 'w' || v is .Finding { .. } { return p.bad_verb(h, v, verb) }
+            .List { .. } | .Dict(_) | .Words(_) | .Finding { .. } | .NoFragment | .Version(_) | .Time(_) => {
+                if verb == 'w' || v is .Finding { .. } || v is .Time(_) || (v is .Version(version) && !version.pointed) { return p.bad_verb(h, v, verb) }
                 // Go prints an address, which is different every time.
                 let sharp = p.sharp
                 p.sharp = !sharp
@@ -424,7 +424,7 @@ fn GoPrinter.print(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32) {
         .Bool(on) => if verb == 'v' || verb == 't' { p.pad(std.bytes.of_str(if on { "true" } else { "false" })) } else { p.bad_verb(h, v, verb) },
         .Int(n) | .Int64(n) | .Span(n) | .Month(n) | .WeekDay(n) => if !p.integer(n < 0, if n < 0 { (0u64).wrapping_sub(n.to_u64()) } else { n.to_u64() }, verb, true) { p.bad_verb(h, v, verb) },
         .Uint64(n) => if !p.integer(false, n, verb, false) { p.bad_verb(h, v, verb) },
-        .Time(t) => if verb == 'v' { p.out.push_bytes(std.bytes.of_str(h.go_time(t))) } else {
+        .Time(t) => if verb == 'v' && p.bare { p.time_fields(h, t) } else if verb == 'v' { p.out.push_bytes(std.bytes.of_str(h.go_time(t))) } else {
             // The fields of Go's struct. The last one is a pointer, which is nothing for UTC.
             p.out.push('{')
             p.print(h, GoValue.Uint64(t.nanos.to_u64()), verb)
@@ -546,12 +546,44 @@ priv fn own_text(h: GoHeap, v: GoValue) -> Option<Vec<u8>> {
     }
 }
 
+/// Print the fields of a time, which happens when its verb is wrong.
+priv fn GoPrinter.time_fields(mut p: GoPrinter, h: GoHeap, t: GoTime) {
+    let named = p.sharp_v || p.plus_v
+    if p.sharp_v { p.out.push_bytes(b"time.Time") }
+    p.out.push('{')
+    if named { p.out.push_bytes(b"wall:") }
+    p.print(h, GoValue.Uint64(t.nanos.to_u64()), 'v')
+    p.separate()
+    if named { p.out.push_bytes(b"ext:") }
+    p.print(h, GoValue.Int64(t.secs.wrapping_add(62_135_596_800)), 'v')
+    p.separate()
+    if named { p.out.push_bytes(b"loc:") }
+    if p.sharp_v { p.out.push_bytes(b"(*time.Location)(") }
+    if t.zone == UTC_ZONE { if p.sharp_v { p.out.push_bytes(b"nil") } else { p.pad(b"<nil>") } } else {
+        // An address, which is different every time.
+        let sharp = p.sharp
+        p.sharp = p.sharp_v || !sharp
+        let _ = p.integer(false, 0x100000000, 'x', false)
+        p.sharp = sharp
+    }
+    if p.sharp_v { p.out.push(')') }
+    p.out.push('}')
+}
+
 /// Print something inside a list, map or struct. There Go shows an empty `interface {}` with every verb.
 priv fn GoPrinter.nested(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32, is_any: bool) {
     // A pointer inside something else shows as an address, which is different every time.
     if v.unboxed() is .Version(version) && version.pointed && (p.bare || p.sharp_v || !(verb == 'v' || verb == 's' || verb == 'q' || verb == 'x' || verb == 'X')) {
         match verb {
-            'v' | 'b' | 'o' | 'd' | 'x' | 'X' => { let _ = p.integer(false, 0x14000000000, if verb == 'v' { 'x' } else { verb }, false) },
+            'v' => {
+                if p.sharp_v { p.out.push_bytes(b"(*semver.Version)(") }
+                let sharp = p.sharp
+                p.sharp = p.sharp_v || !sharp
+                let _ = p.integer(false, 0x14000000000, 'x', false)
+                p.sharp = sharp
+                if p.sharp_v { p.out.push(')') }
+            },
+            'b' | 'o' | 'd' | 'x' | 'X' => { let _ = p.integer(false, 0x14000000000, verb, false) },
             _ => p.bad_verb(h, v, verb),
         }
         return
