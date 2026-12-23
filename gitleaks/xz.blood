@@ -71,7 +71,7 @@ fn unxz(all: [u8], move edges: Vec<u64>, source: End) -> Option<Stream> {
     // It reads on after a mistake of what it reads from.
     let again = if x.short && !source.fault.is_empty() { source.again.clone() } else { "" }
     let Unxz { out, sure, holders, start, raw, raw_from, .. } = move x
-    .Some(Stream { text: out, cuts: [], end: End { fault: wrong, again, late: true, sure, holders, start, raw, raw_from } })
+    .Some(Stream { text: out, cuts: [], end: End { fault: wrong, again, late: true, if_short: true, sure, holders, start, raw, raw_from } })
 }
 
 priv fn unxz_error(what: str) -> Broken { Broken { reason: "xz: $what" } }

@@ -325,7 +325,7 @@ priv fn Tar.entry(mut t: Tar, mut flow: Flow, move h: TarHeader) -> TarEntry fai
     }
     let to = std.num.min(t.at + t.left, t.text.len())
     let end = End {}
-    if to - t.at < t.left { end = End { fault: cut_short(t.end.fault), late: t.end.late } } else if to == t.text.len() && t.end.late { end = t.end.clone() }
+    if to - t.at < t.left { end = End { fault: cut_short(t.end.fault), late: t.end.late, if_short: t.end.if_short } } else if to == t.text.len() && t.end.late && !t.end.if_short { end = t.end.clone() }
     // Go says the same thing again.
     end.again = ""
     if end.fault.is_empty() { end.late = true }

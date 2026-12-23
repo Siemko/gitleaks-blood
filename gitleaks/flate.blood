@@ -17,6 +17,8 @@ struct End {
     fault: str = ""
     /// Whether the last read already tells about the end.
     late: bool = false
+    /// Not when that read got all it asked for.
+    if_short: bool = false
     /// What is said when it is read again after that, if that is something else.
     again: str = ""
     /// A read that runs into the fault gets nothing after this place.

@@ -36,6 +36,8 @@ struct Rar {
     flow: Flow
     /// Why the archive ends early, if that is known.
     fault: str
+    /// What is said when it is read again after that.
+    again: str = ""
     /// Whether the original skips data without reading it.
     seeks: bool
     /// A read that runs into the fault gets nothing after this place.
@@ -185,7 +187,7 @@ priv fn Rar.look_on(mut a: Rar) -> str {
 
 priv fn Rar.feed(mut a: Rar, f: RarFile) -> RarFeed {
     let (stop, again) = if f.is_last { ("", "") } else { a.look_after(f) }
-    RarFeed { flow: std.mem.replace(mut a.flow, Flow {}), end: f.to, fault: a.fault.clone(), stop, again, locked: f.locked }
+    RarFeed { flow: std.mem.replace(mut a.flow, Flow {}), end: f.to, fault: a.fault.clone(), fault_again: a.again.clone(), stop, again, locked: f.locked }
 }
 
 /// Start to unpack the current file.
@@ -209,7 +211,7 @@ priv fn RarFile.ended(f: RarFile, limit: u64, text: [u8]) -> str {
 priv fn RarFile.limit(f: RarFile) -> u64 { if f.known && f.size >= 0 { f.size.to_u64() } else { std.u64.MAX } }
 
 /// Unpack the current file. With `plain`, only the first part of one that isn't text. With `twice` it is read again after
-/// a mistake, which xz does.
+/// a mistake, which xz and RAR do.
 fn Rar.unpack(mut a: Rar, f: RarFile, plain: bool, twice: bool) -> Stream {
     let s = Stream {}
     try { a.start()? } catch {
@@ -280,6 +282,7 @@ fn Rar.stored(mut a: Rar, f: RarFile) -> (u64, u64, End) {
         end.fault = f.ended(limit, a.text[from..to])
     }
     if to < f.to {
+        end.again = a.again.clone()
         if a.sure < std.u64.MAX { end.sure = std.num.max(a.sure, std.num.max(from, a.flow.ahead)) - from }
         end.holders = [h for h in a.holders]
         end.start = a.begin

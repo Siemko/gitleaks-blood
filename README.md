@@ -98,6 +98,8 @@ pub fn main() fails { gitleaks.BadConfig, envspec.SyntaxError, std.sys.IoError }
 - **`--diagnostics`** checks its arguments, but can't write Go's profiles.
 - **Archives**, which are only read with `--max-archive-depth`. Some broken ones crash the original or hang it forever:
   lzip files that are cut off, and RAR files that are cut off or have an altered header. Here they count as broken.
+  In a RAR or 7z file, a packed file that isn't read to its end can change where the next one is cut into chunks, and
+  messages about a damaged RAR inside another RAR can be missing.
 - **Schemas.** Brackets can be nested 1,000 deep. Some error messages show characters that are new in Unicode 17
   differently.
 
