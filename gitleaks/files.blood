@@ -485,7 +485,7 @@ fn Detector.scan_stream(d: Detector, mut s: Scanner, text: [u8], cuts: [u64], ba
                 // A pipe there holds 16 pages, and the first one may be used up in part.
                 ahead = std.num.min(ahead, (base + at) / 4096 * 4096 + PIPE_SIZE - base)
             }
-            if text.len() > end.most { reads.len = if ahead > end.most { at } else { last_read(s.flow, cuts, base, text.len(), end, ahead) } }
+            if text.len() > end.most { reads.len = if ahead > end.most { at } else { last_read(s.flow, cuts, base, text.len(), end, ahead, READ_AHEAD) } }
             if at == reads.len {
                 if !end.fault.is_empty() { s.logs.say(.Error, "", stream_fields(origin, "could not read file: $fault")) }
                 return at > 0 || !end.fault.is_empty()
@@ -538,13 +538,13 @@ priv fn Reads.stop(mut r: Reads, mut flow: Flow, at: u64, most: u64) -> u64 {
     if r.next < r.cuts.len() { std.num.min(end, r.cuts[r.next] - r.base) } else { end }
 }
 
-/// Where the last of the small reads after `from` ends that doesn't go past what can be read.
-fn last_read(flow: Flow, cuts: [u64], base: u64, len: u64, end: End, from: u64) -> u64 {
+/// Where the last of the reads of `step` bytes after `from` ends that doesn't go past what can be read.
+fn last_read(flow: Flow, cuts: [u64], base: u64, len: u64, end: End, from: u64, step: u64) -> u64 {
     let reads = Reads { cuts, next: 0, base, len, hold: end.hold, strict: true }
     let f = flow.clone()
     let at = from
     while at < len {
-        let to = reads.stop(mut f, at, READ_AHEAD)
+        let to = reads.stop(mut f, at, step)
         if to > end.most { break }
         at = to
     }

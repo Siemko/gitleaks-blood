@@ -464,12 +464,12 @@ fn SevenZip.load(mut z: SevenZip, text: [u8], group: u64, mut flow: Flow) {
     flow.hold = z.stream.end.hold
 }
 
-/// Go on after `past` mistakes. Only LZMA can do that; the others say the same again.
+/// Go on after `past` mistakes. Only LZMA and bzip2 can do that; the others say the same again.
 fn SevenZip.retry(mut z: SevenZip, text: [u8], group: u64, past: u64) {
     if past == z.past { return }
     z.past = past
     for c in z.groups[group].coders {
-        if c.id != b"\x03\x01\x01" { continue }
+        if c.id != b"\x03\x01\x01" && c.id != b"\x04\x02\x02" { continue }
         z.unpack(text, group)
         return
     }
@@ -618,6 +618,7 @@ priv fn Coder.unpack(c: Coder, text: [u8], sources: [Source], outs: [Stream], si
         },
         "bzip2" => {
             let s = bunzip2(input, fault)
+            if !s.end.fault.is_empty() { s = bunzip2_like_go(input, fault, past) }
             s.blame(name)
             return s
         },
@@ -658,9 +659,12 @@ priv fn Coder.unpack(c: Coder, text: [u8], sources: [Source], outs: [Stream], si
         },
         _ => {
             let f: Filter = match id { 0x1_0303_0103 => .X86, 0x1_0303_0205 => .PowerPc, 0x1_0303_0501 => .Arm, _ => .Sparc }
-            let _ = unfilter(f, mut s.text, 0, s.text.len(), 0)
             s.cuts = []
             s.flow = Flow {}
+            if f == .X86 {
+                let len = s.text.len()
+                let _ = unfilter_x86(mut s.text, 0, len, 0, mut s.flow.jumps)
+            } else { let _ = unfilter(f, mut s.text, 0, s.text.len(), 0) }
             // It wants all of a read before it gives any of it.
             s.end = if fault.is_empty() { End { again: NO_PROGRESS } } else { End { fault: "bra: error buffering: $fault", most: if s.text.is_empty() { 0 } else { s.text.len() - 1 } } }
             s.end.hold = if f == .X86 { .Bytes } else { .Words }

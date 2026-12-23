@@ -1,8 +1,8 @@
 /// Unpacks bzip2, with the messages of `dsnet/compress`.
 namespace gitleaks
 
-priv const BLOCK_MAGIC: u64 = 0x3141_5926_5359
-priv const END_MAGIC: u64 = 0x1772_4538_5090
+const BLOCK_MAGIC: u64 = 0x3141_5926_5359
+const END_MAGIC: u64 = 0x1772_4538_5090
 /// The longest word of a code, and how much of one is looked up at once.
 priv const LONGEST: u64 = 20
 priv const QUICK: u64 = 10
@@ -25,7 +25,7 @@ priv fn corrupted(what: str) -> Broken { Broken { reason: "bzip2: corrupted inpu
 priv fn deprecated(what: str) -> Broken { Broken { reason: "bzip2: deprecated format: $what" } }
 
 /// Reads bits from the highest to the lowest.
-priv struct BigBits {
+struct BigBits {
     input: [u8]
     fault: str
     at: u64
@@ -33,11 +33,11 @@ priv struct BigBits {
     count: u64
 }
 
-priv fn BigBits.new(input: [u8], fault: str) -> BigBits { BigBits { input, fault: fault.clone(), at: 0, bits: 0, count: 0 } }
+fn BigBits.new(input: [u8], fault: str) -> BigBits { BigBits { input, fault: fault.clone(), at: 0, bits: 0, count: 0 } }
 
 /// Have at least 32 bits, as long as there are any.
 @overflow(wrap)
-priv fn BigBits.fill(mut b: BigBits) {
+fn BigBits.fill(mut b: BigBits) {
     while b.count <= 56 && b.at < b.input.len() {
         b.bits |= b.input[b.at].to_u64() << (56 - b.count)
         b.at += 1
@@ -45,7 +45,7 @@ priv fn BigBits.fill(mut b: BigBits) {
     }
 }
 
-priv fn BigBits.read(mut b: BigBits, n: u64) -> u64 fails { Broken } {
+fn BigBits.read(mut b: BigBits, n: u64) -> u64 fails { Broken } {
     if n == 0 { return 0 }
     if b.count < n {
         b.fill()
@@ -341,7 +341,7 @@ priv fn hex6(n: u64) -> str {
 }
 
 /// CRC-32 with the bits the other way around.
-priv fn checksum(text: [u8]) -> u32 {
+fn checksum(text: [u8]) -> u32 {
     let table: [u32; 256] = [0; 256]
     for i in 0u64..256u64 {
         let v = i.to_u32() << 24

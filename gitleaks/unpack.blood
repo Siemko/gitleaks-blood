@@ -35,7 +35,7 @@ fn Detector.unpack(d: Detector, mut s: Scanner, p: Packed, origin: Origin, mut s
         return true
     }
     let .Some(squeeze) = packing.squeeze else { return d.unpack_bundle(mut s, p, full, p.text, p.cuts, p.base, p.end, packing, origin, mut seen, mut out) }
-    let len = if p.text.len() > p.end.most { last_read(s.flow, p.cuts, p.base, p.text.len(), p.end, 0) } else { p.text.len() }
+    let len = if p.text.len() > p.end.most { squeeze.last_read(s.flow, p) } else { p.text.len() }
     let stream = unsqueeze(squeeze, p.text[0..len], s.flow, p.cuts, p.base, p.end)
     if p.end.hold != .None { s.flow.go_to(p.base + p.text.len(), READ_AHEAD) }
     if packing.bundle is .Some(b) {
@@ -167,6 +167,21 @@ priv fn unsqueeze(kind: Squeeze, input: [u8], flow: Flow, cuts: [u64], base: u64
         .Snappy => .Some(unsnappy(input, fault, false)),
         .MinLz => .Some(unsnappy(input, fault, true)),
     }
+}
+
+/// How much of a file can be read that breaks off, by whoever unpacks it.
+priv fn Squeeze.last_read(kind: Squeeze, flow: Flow, p: Packed) -> u64 {
+    let step = match kind {
+        // These read just what they need.
+        .Zstd => return p.end.most,
+        .Lz4 => return p.end.most,
+        .Snappy => return p.end.most,
+        .MinLz => return p.end.most,
+        .Xz => XZ_INPUT,
+        .Brotli => BROTLI_INPUT,
+        _ => READ_AHEAD,
+    }
+    last_read(flow, p.cuts, p.base, p.text.len(), p.end, 0, step)
 }
 
 fn unzstd(input: [u8], fault: str) -> Stream {

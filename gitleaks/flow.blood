@@ -3,7 +3,7 @@
 /// matters: those of a file, of what is skipped, and of archives inside.
 namespace gitleaks
 
-/// `Bytes` for a filter that keeps the last four bytes until there are more, `Words` for one that
+/// `Bytes` for a filter that keeps the last four bytes until there are more unless a jump ends there, `Words` for one that
 /// only gives whole groups of four, `Buffer` for a buffer that is only used for small reads, and
 /// `Jumps` for BCJ2, which unpacks up to the next jump on every read.
 @derive(Copy, Eq)
@@ -15,10 +15,12 @@ struct Flow {
     at: u64 = 0
     ahead: u64 = 0
     len: u64 = 0
-    /// For BCJ2: twice the place after each jump, plus one if its target was unpacked with it.
+    /// The places after jumps. For BCJ2 it is twice that, plus one if its target was unpacked with it.
     jumps: Vec<u64> = []
     next: u64 = 0
-    /// Its `bytes.Buffer`: where the unread part starts and ends, and how much fits.
+    /// How far `Bytes` is with what it has.
+    done: u64 = 0
+    /// The `bytes.Buffer` of BCJ2: where the unread part starts and ends, and how much fits.
     from: u64 = 0
     to: u64 = 0
     room: u64 = 65_536
@@ -52,7 +54,7 @@ fn Flow.read(mut f: Flow, most: u64, faulty: bool) -> Option<u64> {
             let want = std.num.max(most, least)
             if want > left && faulty { return .None }
             f.ahead = std.num.max(f.ahead, f.at + std.num.min(want, left))
-            let done = if f.ahead - f.at < least { f.ahead } else if f.hold == .Bytes { f.ahead - 4 } else { f.ahead / 4 * 4 }
+            let done = if f.ahead - f.at < least { f.ahead } else if f.hold == .Bytes { f.converted() } else { f.ahead / 4 * 4 }
             f.at = std.num.min(f.at + most, done)
         },
         .Jumps => {
@@ -64,6 +66,15 @@ fn Flow.read(mut f: Flow, most: u64, faulty: bool) -> Option<u64> {
         },
     }
     .Some(f.at)
+}
+
+priv fn Flow.converted(mut f: Flow) -> u64 {
+    if f.ahead - f.done >= 5 {
+        while f.next < f.jumps.len() && f.jumps[f.next] <= f.ahead { f.next += 1 }
+        f.done = f.ahead - 4
+        if f.next > 0 { f.done = std.num.max(f.done, f.jumps[f.next - 1]) }
+    }
+    f.done
 }
 
 /// Read up to a place, with reads of at most this size.

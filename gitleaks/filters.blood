@@ -12,7 +12,10 @@ fn undelta(mut b: Vec<u8>, from: u64, back: u64) { for i in from + back..std.num
 /// byte. Returns where the bytes start that need more of what follows.
 fn unfilter(f: Filter, mut b: Vec<u8>, from: u64, to: u64, start: u32) -> u64 {
     match f {
-        .X86 => unfilter_x86(mut b, from, to, start),
+        .X86 => {
+            let ends: Vec<u64> = []
+            unfilter_x86(mut b, from, to, start, mut ends)
+        },
         .PowerPc => unfilter_words(f, mut b, from, to, start),
         .Arm => unfilter_words(f, mut b, from, to, start),
         .Sparc => unfilter_words(f, mut b, from, to, start),
@@ -99,8 +102,9 @@ priv fn unfilter_itanium(mut b: Vec<u8>, from: u64, to: u64, start: u32) -> u64 
 
 priv fn is_end_byte(b: u8) -> bool { b == 0 || b == 255 }
 
+/// Also notes where the jumps end that were changed.
 @overflow(wrap)
-priv fn unfilter_x86(mut b: Vec<u8>, from: u64, to: u64, start: u32) -> u64 {
+fn unfilter_x86(mut b: Vec<u8>, from: u64, to: u64, start: u32, mut ends: Vec<u64>) -> u64 {
     if to < from + 5 { return from }
     let end = to - 4
     let i = from
@@ -136,6 +140,7 @@ priv fn unfilter_x86(mut b: Vec<u8>, from: u64, to: u64, start: u32) -> u64 {
         b[i + 3] = (v >> 16 & 255).to_u8()
         b[i + 4] = if v >> 24 & 1 == 1 { 255 } else { 0 }
         i += 5
+        ends.push(i)
     }
     i
 }
