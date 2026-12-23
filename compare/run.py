@@ -358,6 +358,40 @@ def toml_cases(rng, args):
     for _ in range(args.count):
         yield Case(["dir", "--no-banner", "-v", "-c", ".c.toml", "-l", rng.choice(["info", "debug", "debug", "trace"])], {".c.toml": toml_text(rng), "a.py": SAMPLE})
 
+def mixed_bytes(rng, size):
+    """Text and binary data with secrets, encoded values and letters that only look like others."""
+    keys = [b"AKIAIMNOJVGFDXXXE4OA", b"A\xc5\xbfIAIMNOJVGFDXXXE4OA", b"ghp_R7nK2pQ9xW4mZ8vB3cT6yL1sD5fG0hJ4aE8u", b"api_key = 'x8Kd03mNq7Lz2Rt5Vw9Yb4Pc6'", b"to\xe2\x84\xaaen: 'x8Kd03mNq7Lz2Rt5Vw9Yb4Pc6'",
+        b"ap\xc4\xb0_\xe2\x84\xaaey = 'x8Kd03mNq7Lz2Rt5Vw9Yb4Pc6'", b"\xc5\xbfecret='x8Kd03mNq7Lz2Rt5Vw9Yb4Pc6'", b"pa\xc5\xbf\xc5\xbfword: \"x8Kd03mNq7Lz2Rt5Vw9Yb4Pc6\""]
+    out = bytearray()
+    while len(out) < size:
+        kind = rng.randrange(14)
+        if kind < 3: out += rng.choice(keys)
+        elif kind == 3: out += rng.randbytes(rng.choice([1, 5, 40, 700]))
+        elif kind == 4: out += base64.b64encode(b"key = '" + rng.choice(keys) + b"'")
+        elif kind == 5: out += rng.choice(keys).hex().encode()
+        elif kind == 6: out += b"".join(b"%%%02x" % c for c in rng.choice(keys))
+        elif kind == 7: out += b"".join(b"\\\\u00%02x" % c for c in rng.choice(keys)) if rng.random() < 0.5 else b"".join(b"U+00%02X " % c for c in rng.choice(keys))
+        elif kind == 8: out += bytes(rng.choice(b"abcXYZ019+/-_") for _ in range(rng.randint(1, 40)))
+        elif kind == 9: out += rng.choice(["ż", "ſ", "\u212a", "İ", "漢", "\U0001f600", "\ud7ff", "é"]).encode()
+        elif kind == 10: out += rng.choice([b"\xed\xa0\x80", b"\xe0\x80\x80", b"\xf4\x90\x80\x80", b"\xf0\x8f\xbf\xbf", b"\xc1\xbf", b"\xe2\x84", b"\xf0\x9f\x98", b"\xff", b"\x80"])
+        elif kind == 11: out += b" " * rng.randint(1, 70)
+        elif kind == 12: out += rng.choice([b"\n", b"\n\n", b"\r\n", b"\n \n"])
+        else: out += b"x" * rng.choice([1, 15, 16, 17, 64]) + b"."
+    return bytes(out)
+
+def mixed_cases(rng, args):
+    for _ in range(args.count):
+        size = rng.choice([50, 300, 1000, 5000]) if rng.random() < 0.9 else rng.choice([99_000, 130_000, 400_000])
+        flags = ["dir", "--no-banner", "-v", "-l", rng.choice(["info", "debug", "trace"])] + rng.choice([[], [], ["--max-decode-depth", "0"], ["--max-decode-depth", "2"]])
+        yield Case(flags, {"a.txt": mixed_bytes(rng, size)})
+
+def long_cases(rng, args):
+    """Files that several workers share."""
+    for _ in range(args.count):
+        piece = mixed_bytes(rng, rng.choice([3_000, 90_000, 200_000]))
+        if rng.random() < 0.5: piece = piece.replace(b"\n", b" ")
+        yield Case(["dir", "--no-banner", "-v", "-l", rng.choice(["info", "debug", "trace"])], {"a.txt": b"text\n" + (piece * (9_000_000 // len(piece)))[:rng.choice([4_194_290, 4_194_304, 4_194_305, 6_000_000, 8_900_000])], "b.txt": SAMPLE})
+
 def file_cases(rng, args):
     """Folders, links, rights, ignored findings and baselines."""
     f = {"b/a.py": SAMPLE, "b-c": SAMPLE, "b/z/q": SAMPLE, "a.txt": "", "x.browser.js": SAMPLE, "c.png": SAMPLE, "node_modules/x.js": SAMPLE, ".git/config": SAMPLE, "d.bin": b"\x7fELF" + b"\0" * 60 + SAMPLE.encode()}
@@ -682,7 +716,7 @@ def random_cases(rng, args):
         if rng.random() < .1: argv += [f"--redact={rng.randint(0, 110)}"]
         yield Case(argv, files, setup=setup)
 
-GROUPS = {"flags": flag_cases, "complete": complete_cases, "broken": broken_cases, "template": template_cases, "text": text_cases, "config": config_cases, "toml": toml_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "damaged": damaged_cases, "random": random_cases}
+GROUPS = {"flags": flag_cases, "complete": complete_cases, "broken": broken_cases, "template": template_cases, "text": text_cases, "config": config_cases, "toml": toml_cases, "mixed": mixed_cases, "long": long_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "damaged": damaged_cases, "random": random_cases}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

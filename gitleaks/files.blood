@@ -7,6 +7,10 @@ priv const CHUNK: u64 = 100_000
 priv const MAX_PEEK: u64 = 25_000
 priv const READ_AHEAD: u64 = 4096
 
+/// Files longer than this are cut into parts for several workers.
+priv const LONG_FILE: u64 = 4_194_304
+priv const PART: u64 = 1_048_576
+
 /// What a scan found.
 pub struct Scan {
     pub findings: Vec<Finding>
@@ -21,7 +25,12 @@ pub struct Scan {
 priv enum Job {
     Folder { path: Vec<u8> },
     Files { list: Vec<FileJob> },
+    Part { file: FileJob, number: u64, chunks: Vec<Chunk> },
 }
+
+/// What is looked at in one go: where it is, and the number of its first line.
+@derive(Copy)
+priv struct Chunk { from: u64, to: u64, line: i64 }
 
 priv struct FileJob {
     /// Where it was found.
@@ -51,6 +60,8 @@ priv fn Board.finish(b: Board) { if b.open.fetch_sub(1, .AcqRel) == 1 { b.done.n
 /// What came out of one file or folder.
 priv struct Outcome {
     path: Vec<u8>
+    /// Which part of a long file it is from. The first one is 1.
+    part: u64 = 0
     findings: Vec<Finding>
     logs: Vec<Log>
 }
@@ -88,7 +99,10 @@ pub fn Detector.scan_path(d: Detector, root: [u8], level: Level) -> Scan needs {
         bytes += n
         all.append_move(move list)
     }
-    all.sort_by(|a: Outcome, b: Outcome| -> std.Ordering { compare_paths(a.path, b.path) })
+    all.sort_by(|a: Outcome, b: Outcome| -> std.Ordering {
+        let order = compare_paths(a.path, b.path)
+        if order != .Equal { order } else if a.part < b.part { .Less } else if a.part > b.part { .Greater } else { .Equal }
+    })
     let scan = Scan { findings: [], logs: Logs.new(level), bytes, commits: 0, is_late: d.is_late() }
     for o in move all {
         let Outcome { findings, logs, .. } = move o
@@ -128,7 +142,8 @@ priv fn Detector.work(d: Detector, board: Board, level: Level) -> (Vec<Outcome>,
         }
         match move job {
             .Folder { path } => board.add(d.list(mut w, path)),
-            .Files { list } => for f in list { if !d.is_late() { d.scan_file(mut w, f) } },
+            .Files { list } => for f in list { if !d.is_late() { d.scan_file(mut w, board, f) } },
+            .Part { file, number, chunks } => d.scan_part(mut w, file, number, chunks),
         }
         board.finish()
     }
@@ -224,19 +239,24 @@ priv const DT_FOLDER: u8 = 4
 priv const DT_FILE: u8 = 8
 priv const DT_LINK: u8 = 10
 
-priv fn Detector.scan_file(d: Detector, mut w: Worker, f: FileJob) needs { std.os.Libc } {
-    let origin = Origin { file: f.path.clone(), symlink: [] }
-    if f.real is .Some(real) {
-        origin.file = real.clone()
-        origin.symlink = f.path.clone()
-    }
+priv fn FileJob.origin(f: FileJob) -> Origin {
+    if f.real is .Some(real) { Origin { file: real.clone(), symlink: f.path.clone() } } else { Origin { file: f.path.clone(), symlink: [] } }
+}
+
+priv fn Detector.scan_file(d: Detector, mut w: Worker, board: Board, f: FileJob) needs { std.os.Libc } {
+    let origin = f.origin()
     if w.scanner.logs.wants(.Trace) { w.scanner.logs.say(.Trace, "scanning path", [text_field("path", origin.file)]) }
     let findings: Vec<Finding> = []
     let len = try {
-        if d.options.max_archive_depth < 1 && packing_of(origin.file) is .Some(_) {
-            std.os.close_quiet(std.os.open_bytes(origin.file, std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?)
-            0
-        } else { read_whole(origin.file, mut w.text)? }
+        let fd = std.os.open_bytes(origin.file, std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?
+        defer std.os.close_quiet(move fd)
+        if packing_of(origin.file) is .Some(_) { if d.options.max_archive_depth < 1 { 0 } else { read_open(fd, mut w.text)? } } else {
+            let len = read_some(fd, mut w.text, 0)?
+            if len == LONG_FILE {
+                d.cut_file(mut w, board, f, origin, fd)?
+                std.u64.MAX
+            } else { len }
+        }
     } catch {
         std.os.Errno { code } => {
             // Files that can't be opened get no further.
@@ -255,6 +275,113 @@ priv fn Detector.scan_file(d: Detector, mut w: Worker, f: FileJob) needs { std.o
     if !findings.is_empty() || !logs.is_empty() { w.out.push(Outcome { path: f.path.clone(), findings, logs }) }
 }
 
+/// Make `text` this long.
+priv fn grow(mut text: Vec<u8>, len: u64) { text.resize_u8(len, 0) }
+
+/// Read on until `text` has `LONG_FILE` bytes, or up to the end of the file. The first `have` bytes are there already.
+/// Returns how many there are then.
+priv fn read_some(fd: std.os.Fd, mut text: Vec<u8>, have: u64) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
+    let len = have
+    while len < LONG_FILE {
+        if len == text.len() { grow(mut text, std.num.min(4 * len, LONG_FILE)) }
+        let n = fd.read(mut text[len..std.num.min(text.len(), LONG_FILE)])?
+        if n == 0 { break }
+        len += n
+    }
+    len
+}
+
+/// Make jobs for the parts of a long file. The first `LONG_FILE` bytes have been read.
+priv fn Detector.cut_file(d: Detector, mut w: Worker, board: Board, f: FileJob, origin: Origin, fd: std.os.Fd) needs { std.os.Libc } fails { std.os.Errno } {
+    let len = LONG_FILE
+    // Where the text in memory is in the file.
+    let base: u64 = 0
+    let cutter = Cutter {}
+    let number: u64 = 1
+    let size: u64 = 0
+    let chunks: Vec<Chunk> = []
+    while !d.is_late() {
+        if len == LONG_FILE && len - cutter.at < CHUNK + MAX_PEEK + 2 * READ_AHEAD {
+            let gone = cutter.at
+            std.slice.copy_within(mut w.text, 0, gone, len - gone)
+            base += gone
+            cutter.at = 0
+            cutter.ahead -= gone
+            len = read_some(fd, mut w.text, len - gone)?
+        }
+        match cutter.next(w.text[0..len]) {
+            .Chunk { chunk } => {
+                size += chunk.to - chunk.from
+                chunks.push(Chunk { from: base + chunk.from, to: base + chunk.to, line: chunk.line })
+            },
+            .Binary { kind } => {
+                w.scanner.say_binary(kind, origin)
+                break
+            },
+            .End => break,
+        }
+        if size >= PART {
+            board.add([Job.Part { file: f.clone(), number, chunks: std.mem.take(mut chunks) }])
+            number += 1
+            size = 0
+        }
+    }
+    if !chunks.is_empty() { board.add([Job.Part { file: f.clone(), number, chunks: move chunks }]) }
+}
+
+priv fn Detector.scan_part(d: Detector, mut w: Worker, f: FileJob, number: u64, chunks: Vec<Chunk>) needs { std.os.Libc } {
+    let origin = f.origin()
+    let start = chunks[0].from
+    let most = chunks[chunks.len() - 1].to - start
+    if w.text.len() < most { grow(mut w.text, most) }
+    let len: u64 = 0
+    try {
+        let fd = std.os.open_bytes(origin.file, std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?
+        defer std.os.close_quiet(move fd)
+        while len < most {
+            let n = fd.pread(mut w.text[len..most], start + len)?
+            if n == 0 { break }
+            len += n
+        }
+    } catch { std.os.Errno { .. } => {} }
+    let findings: Vec<Finding> = []
+    for c in chunks {
+        // The file may have become shorter.
+        if d.is_late() || c.to - start > len { break }
+        findings.append_move(d.detect(mut w.scanner, w.text[c.from - start..c.to - start], origin, c.line))
+    }
+    let logs = std.mem.replace(mut w.scanner.logs.list, [])
+    if !findings.is_empty() || !logs.is_empty() { w.out.push(Outcome { path: f.path.clone(), part: number, findings, logs }) }
+}
+
+/// Finds the chunks of plain text one after the other.
+priv struct Cutter {
+    at: u64 = 0
+    /// Up to here the text was read ahead, and has to be used up before the next full chunk.
+    ahead: u64 = 0
+    lines: i64 = 0
+}
+
+priv enum Cut { Chunk { chunk: Chunk }, Binary { kind: str }, End }
+
+priv fn Cutter.next(mut c: Cutter, text: [u8]) -> Cut {
+    if c.ahead == c.at {
+        if c.at == text.len() { return .End }
+        c.ahead = std.num.min(c.at + CHUNK, text.len())
+    }
+    if c.lines == 0 && binary_kind(text[c.at..c.ahead]) is .Some(kind) { return .Binary { kind } }
+    let chunk = Chunk { from: c.at, to: safe_end(text, c.at, c.ahead, MAX_PEEK).0, line: c.lines + 1 }
+    // Bytes are read ahead one block at a time.
+    while c.ahead < chunk.to { c.ahead = std.num.min(c.ahead + READ_AHEAD, text.len()) }
+    c.lines += std.bytes.count_byte(text[chunk.from..chunk.to], '\n').to_i64()
+    c.at = chunk.to
+    .Chunk { chunk }
+}
+
+fn Scanner.say_binary(mut s: Scanner, kind: str, origin: Origin) {
+    s.logs.say(.Debug, "skipping binary file", [text_field("mime_type", kind), text_field("path", origin.file)])
+}
+
 /// Read a file into `text`, which grows when it is too small. Returns the length.
 fn read_whole(path: [u8], mut text: Vec<u8>) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
     let fd = std.os.open_bytes(path, std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?
@@ -268,7 +395,7 @@ priv fn read_open(fd: std.os.Fd, mut text: Vec<u8>) -> u64 needs { std.os.Libc }
         let n = fd.read(mut text[len..text.len()])?
         if n == 0 { break }
         len += n
-        if len == text.len() { for _ in 0..len { text.push(0) } }
+        if len == text.len() { grow(mut text, 2 * len) }
     }
     len
 }
@@ -338,7 +465,7 @@ fn Detector.scan_stream(d: Detector, mut s: Scanner, text: [u8], cuts: [u64], ba
             if late && !end.again.is_empty() { fault = end.again.clone() }
         }
         if lines == 0 && binary_kind(text[at..ahead]) is .Some(kind) {
-            s.logs.say(.Debug, "skipping binary file", [text_field("mime_type", kind), text_field("path", origin.file)])
+            s.say_binary(kind, origin)
             s.place = .Some((base + ahead, reads.held))
             return at > 0
         }
@@ -455,7 +582,11 @@ fn safe_end(text: [u8], start: u64, end: u64, most: u64) -> (u64, bool) {
         }
         if stop - end >= most { break }
         if stop == text.len() { return (stop, true) }
-        stop += 1
+        if breaks == 0 {
+            // Only the end of a line matters now.
+            let limit = std.num.min(text.len(), end.saturating_add(most))
+            stop = std.num.min(std.bytes.find_byte(text, stop, limit, '\n') + 1, limit)
+        } else { stop += 1 }
     }
     (stop, false)
 }

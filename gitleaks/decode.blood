@@ -52,7 +52,7 @@ fn Decoder.decode(mut d: Decoder, text: [u8], mut logs: Logs) -> Option<Vec<u8>>
         let start = found.at.start + shift
         let encodings = found.encoding.bit()
         if !d.passes.is_empty() {
-            for p in d.passes[d.passes.len() - 1] { if found.at.overlaps(p.decoded) { encodings = encodings | p.encodings } }
+            for p in reached(d.passes[d.passes.len() - 1], found.at) { encodings = encodings | p.encodings }
         }
         let original = d.to_original(d.passes.len(), found.at)
         if logs.wants(.Debug) {
@@ -92,14 +92,33 @@ priv fn Decoder.to_original(d: Decoder, depth: u64, span: Span) -> Span {
     at
 }
 
+/// The first segment that doesn't end before `span` starts. They are in order.
+priv fn first_reached(segments: Vec<Segment>, span: Span) -> u64 {
+    let low: u64 = 0
+    let high = segments.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if segments[middle].decoded.end < span.start { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// The segments whose decoded text overlaps `span`.
+priv fn reached(segments: Vec<Segment>, span: Span) -> [Segment] from { segments } {
+    let from = first_reached(segments, span)
+    let to = from
+    while to < segments.len() && segments[to].decoded.start <= span.end { to += 1 }
+    segments[from..to]
+}
+
 /// Map a decoded span to where it was encoded. True when that is already the original place.
 /// `only` limits the segments. The end is 0 when none of them has a part of it.
 priv fn map_up(segments: Vec<Segment>, only: Option<Vec<u64>>, span: Span) -> (Span, bool) {
     let encoded = Span { start: 0, end: 0 }
-    for i in 0..segments.len() {
-        if only is .Some(list) && !list.contains(i) { continue }
+    for i in first_reached(segments, span)..segments.len() {
         let p = segments[i]
-        if !p.decoded.overlaps(span) { continue }
+        if p.decoded.start > span.end { break }
+        if only is .Some(list) && !list.contains(i) { continue }
         if p.decoded.contains(span) { return (p.original, true) }
         let whole = p.decoded.merge(span)
         let part = Span {
@@ -113,8 +132,9 @@ priv fn map_up(segments: Vec<Segment>, only: Option<Vec<u64>>, span: Span) -> (S
 /// The segments of the last pass that a span of its text overlaps.
 fn Decoder.touching(d: Decoder, start: u64, end: u64) -> Vec<u64> {
     let span = Span { start: start.to_i64(), end: end.to_i64() }
-    let last = d.passes.len() - 1
-    [i for i in 0..d.passes[last].len() if d.passes[last][i].decoded.overlaps(span)]
+    let segments = d.passes[d.passes.len() - 1]
+    let from = first_reached(segments, span)
+    [i for i in from..from + reached(segments, span).len()]
 }
 
 /// Where a match in the decoded text is in the original.
@@ -150,7 +170,15 @@ fn Decoder.lines(d: Decoder, touching: Vec<u64>, text: [u8]) -> [u8] from { text
 priv fn encoded_values(text: [u8]) -> Vec<Found> {
     let all: Vec<Found> = []
     let at: u64 = 0
+    // Up to here there may be something.
+    let near: u64 = 0
     while at < text.len() {
+        if at >= near {
+            let (start, stop) = skip_plain(text, at)
+            at = start
+            near = stop
+        }
+        if at == text.len() { break }
         let b = text[at]
         let kind = KINDS[b.to_u64()]
         if kind == 0 {
@@ -177,6 +205,44 @@ priv fn encoded_values(text: [u8]) -> Vec<Found> {
         out.push(f)
     }
     out
+}
+
+/// Go past the text from `at` that has nothing encoded in it for certain. `at` must not be inside a run. Returns
+/// where to look, never inside a run either, and up to where that is worth it.
+priv fn skip_plain(text: [u8], at: u64) -> (u64, u64) {
+    // The last 15 bytes of the block before that are in a run, and whether its last one is a `U`.
+    let tail: u64 = 0
+    let tail_u: u64 = 0
+    let i = at
+    while i + 64 <= text.len() {
+        let v = std.simd.u8x64.load(text, i)
+        let low = v | 32u8
+        let plus = (v == '+').bitmask()
+        let letters = (std.simd.u8x64.in_range(low, 'a', 'z') & (v >= 'A')) | std.simd.u8x64.in_range(v, '0', '9')
+        let runs = (letters | (v == '_') | (v == '-') | (v == '/')).bitmask() | plus
+        let marks = ((v == '%') | (v == '\\')).bitmask()
+        // Every bit that 15 more in a run come before.
+        let a = runs & (runs << 1 | tail >> 63)
+        let a_tail = tail & tail << 1
+        let b = a & (a << 2 | a_tail >> 62)
+        let b_tail = a_tail & a_tail << 2
+        let c = b & (b << 4 | b_tail >> 60)
+        let c_tail = b_tail & b_tail << 4
+        let long = c & (c << 8 | c_tail >> 56)
+        let u = (v == 'U').bitmask()
+        let points = plus & (u << 1 | tail_u)
+        if marks | long | points != 0 {
+            let start = i + (marks | long | points).trailing_zeros()
+            while start > at && in_run(text[start - 1]) { start -= 1 }
+            return (start, i + 64)
+        }
+        tail = runs
+        tail_u = u >> 63
+        i += 64
+    }
+    let start = i
+    while start > at && in_run(text[start - 1]) { start -= 1 }
+    (start, text.len())
 }
 
 priv fn found_at(encoding: Encoding, start: u64, end: u64) -> Found {

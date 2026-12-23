@@ -85,10 +85,17 @@ fn Regexp.of(move root: Node, source: str, groups: u32) -> Regexp fails { BadPat
 
 /// Give every byte a column so that bytes in one column are the same to every instruction.
 priv fn split_bytes(p: Program) -> (Vec<u8>, u32) {
-    let cut: Vec<bool> = Vec.filled(257, false)
+    // Where a set starts or stops, for all sets at once.
+    let edge = ByteSet.empty()
     for arm in p.arms {
-        for b in 1..256u64 { if arm.set.has(b.to_u8()) != arm.set.has((b - 1).to_u8()) { cut[b] = true } }
+        let carry = arm.set.bits[0] & 1
+        for i in 0u64..4u64 {
+            let bits = arm.set.bits[i]
+            edge.bits[i] = edge.bits[i] | (bits ^ (bits << 1 | carry))
+            carry = bits >> 63
+        }
     }
+    let cut: Vec<bool> = [edge.has(b.to_u8()) for b in 0..256u64]
     let edges = false
     let lines = false
     for op in p.ops {
@@ -481,11 +488,49 @@ pub fn readable(text: [u8]) -> Option<Vec<u8>> {
     let out = text.to_vec()
     let at: u64 = 0
     while at < text.len() {
-        let len = valid_len(text, at)
-        if len == 0 { out[at] = 0xff }
-        at += std.num.max(len, 1)
+        if at >= 3 && at + 67 <= text.len() {
+            let v = std.simd.u8x64.load(text, at)
+            std.simd.u8x64.store(std.simd.u8x64.select(valid_lanes(text, at), v, std.simd.u8x64.splat(0xff)), mut out, at)
+            at += 64
+            continue
+        }
+        // A byte is fine when one of the last characters that start up to here reaches it.
+        let fine = false
+        for back in 0..std.num.min(at, 3) + 1 { if valid_len(text, at - back) > back { fine = true } }
+        if !fine { out[at] = 0xff }
+        at += 1
     }
     .Some(out)
+}
+
+/// Which of the 64 bytes from `at` are part of valid UTF-8. There have to be 3 more on both sides.
+priv fn valid_lanes(text: [u8], at: u64) -> simd<bool, 64> {
+    let v = std.simd.u8x64.load(text, at)
+    if (v >= 0x80).bitmask() == 0 { return v < 0x80 }
+    let p1 = std.simd.u8x64.load(text, at - 1)
+    let p2 = std.simd.u8x64.load(text, at - 2)
+    let p3 = std.simd.u8x64.load(text, at - 3)
+    let n1 = std.simd.u8x64.load(text, at + 1)
+    let n2 = std.simd.u8x64.load(text, at + 2)
+    let n3 = std.simd.u8x64.load(text, at + 3)
+    (v < 0x80) | pair(v, n1) | pair(p1, v) | triple(v, n1, n2) | triple(p1, v, n1) | triple(p2, p1, v)
+        | four(v, n1, n2, n3) | four(p1, v, n1, n2) | four(p2, p1, v, n1) | four(p3, p2, p1, v)
+}
+
+@inline(always)
+priv fn inner(v: simd<u8, 64>) -> simd<bool, 64> { std.simd.u8x64.in_range(v, 0x80, 0xbf) }
+
+@inline(always)
+priv fn pair(a: simd<u8, 64>, b: simd<u8, 64>) -> simd<bool, 64> { std.simd.u8x64.in_range(a, 0xc2, 0xdf) & inner(b) }
+
+@inline(always)
+priv fn triple(a: simd<u8, 64>, b: simd<u8, 64>, c: simd<u8, 64>) -> simd<bool, 64> {
+    std.simd.u8x64.in_range(a, 0xe0, 0xef) & inner(b) & inner(c) & !(((a == 0xe0) & (b < 0xa0)) | ((a == 0xed) & (b > 0x9f)))
+}
+
+@inline(always)
+priv fn four(a: simd<u8, 64>, b: simd<u8, 64>, c: simd<u8, 64>, d: simd<u8, 64>) -> simd<bool, 64> {
+    std.simd.u8x64.in_range(a, 0xf0, 0xf4) & inner(b) & inner(c) & inner(d) & !(((a == 0xf0) & (b < 0x90)) | ((a == 0xf4) & (b > 0x8f)))
 }
 
 /// The length of the valid character at `at`, or 0.

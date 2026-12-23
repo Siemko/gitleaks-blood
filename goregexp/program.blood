@@ -11,7 +11,14 @@ struct ByteSet { bits: [u64; 4] }
 fn ByteSet.empty() -> ByteSet { ByteSet { bits: [0, 0, 0, 0] } }
 fn ByteSet.has(s: ByteSet, b: u8) -> bool { (s.bits[(b >> 6).to_u64()] >> (b & 63).to_u64()) & 1 == 1 }
 fn ByteSet.add(mut s: ByteSet, lo: u8, hi: u8) {
-    for b in lo.to_u64()..hi.to_u64() + 1 { s.bits[b >> 6] = s.bits[b >> 6] | (1u64 << (b & 63)) }
+    let from = (lo >> 6).to_u64()
+    let to = (hi >> 6).to_u64()
+    for i in from..to + 1 {
+        let bits = std.u64.MAX
+        if i == from { bits = bits << (lo & 63).to_u64() }
+        if i == to { bits = bits & (std.u64.MAX >> (63 - (hi & 63)).to_u64()) }
+        s.bits[i] = s.bits[i] | bits
+    }
 }
 
 @derive(Copy)

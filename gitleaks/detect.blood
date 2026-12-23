@@ -33,6 +33,8 @@ pub struct Detector {
     /// Whether text with a letter such as the Kelvin sign is the only text that needs care.
     priv plain_words: bool
     priv words: Words
+    /// How many bytes the longest word has.
+    priv longest_word: u64
     /// The active rules for every word. The words after these are letters that need care.
     priv word_rules: Vec<Vec<u32>>
     /// Set once the deadline has passed.
@@ -81,7 +83,7 @@ struct Tool {
 }
 
 /// Letters that Go or a pattern takes for an ASCII letter in another case.
-priv fn odd_letters() -> Vec<str> { ["\u{212a}", "\u{17f}", "\u{130}"] }
+priv const ODD_LETTERS: [str; 3] = ["\u{212a}", "\u{17f}", "\u{130}"]
 
 pub fn Detector.new(move config: Config, move options: Options) -> Detector {
     let all = [at for at in 0..config.rules.len()]
@@ -94,9 +96,11 @@ pub fn Detector.with_rules(move config: Config, move options: Options, rules: Ve
     let word_rules: Vec<Vec<u32>> = []
     let known = Map.new<str, u64>()
     let plain = true
+    let longest: u64 = 0
     for i in 0..rules.len() {
         for word in config.rules[rules[i]].keywords {
             for b in std.bytes.of_str(word) { if b >= 128 { plain = false } }
+            longest = std.num.max(longest, word.len())
             if known.lookup(word) is .Some(at) {
                 if !word_rules[at].contains(i.to_u32()) { word_rules[at].push(i.to_u32()) }
             } else {
@@ -106,10 +110,10 @@ pub fn Detector.with_rules(move config: Config, move options: Options, rules: Ve
             }
         }
     }
-    for odd in odd_letters() { list.push(odd.clone()) }
+    for odd in ODD_LETTERS { list.push(odd.clone()) }
     Detector {
         config: move config, options, ignored: Set.new<Vec<u8>>(), baseline: .None, baseline_path: "", remote: .None, active: rules.clone(),
-        plain_words: plain, words: Words.new(list), word_rules,
+        plain_words: plain, longest_word: longest, words: Words.new(list), word_rules,
         expired: std.sync.Atomic.new<bool>(false),
     }
 }
@@ -267,15 +271,16 @@ priv fn Detector.run_rules(
     let view_text: [u8] = if clean.is_empty() { text } else { clean }
     s.hits.clear()
     d.words.find(view_text, mut s.hits)
-    let careful = !d.plain_words
-    for (word, _) in s.hits { if word.to_u64() >= d.word_rules.len() { careful = true } }
-    if careful {
+    let odd = false
+    for (word, start) in s.hits {
+        if word.to_u64() >= d.word_rules.len() { odd = true } else {
+            for rule in d.word_rules[word.to_u64()] { s.places[rule.to_u64()].push(start) }
+        }
+    }
+    if (odd || !d.plain_words) && !(d.plain_words && d.add_odd_places(mut s, view_text)) {
+        for i in 0..s.places.len() { s.places[i].clear() }
         d.run_rules_slowly(mut s, mut piece, raw, text, view_text, origin, decoder, mut out)
         return
-    }
-    for i in 0..s.hits.len() {
-        let (word, start) = s.hits[i]
-        for rule in d.word_rules[word.to_u64()] { s.places[rule.to_u64()].push(start) }
     }
     for i in 0..d.active.len() {
         if d.is_late() {
@@ -291,17 +296,48 @@ priv fn Detector.run_rules(
     }
 }
 
+/// Add the places where a word can be that is written with a letter that only looks different. False when there are
+/// so many that looking everywhere is better.
+priv fn Detector.add_odd_places(d: Detector, mut s: Scanner, text: [u8]) -> bool {
+    let reach = 3 * d.longest_word
+    let more: Vec<u32> = []
+    let found: Vec<bool> = Vec.filled(d.active.len(), false)
+    let near: Vec<(u32, u32)> = []
+    for (word, start) in s.hits {
+        if word.to_u64() < d.word_rules.len() { continue }
+        let at = start.to_u64()
+        let letter = ODD_LETTERS[word.to_u64() - d.word_rules.len()]
+        // In lowercase, two of them are ordinary letters.
+        if letter != "\u{17f}" {
+            near.clear()
+            d.words.find(lower_bytes(text[at.saturating_sub(reach)..std.num.min(at + reach, text.len())]), mut near)
+            for (w, _) in near { if w.to_u64() < d.word_rules.len() { for rule in d.word_rules[w.to_u64()] { found[rule.to_u64()] = true } } }
+        }
+        let from = if letter == "\u{130}" { at } else { at.saturating_sub(reach) }
+        if !more.is_empty() { from = std.num.max(from, more[more.len() - 1].to_u64() + 1) }
+        for i in from..at + 1 { more.push(i.to_u32()) }
+        if more.len() > text.len() / 8 + 2 * reach { return false }
+    }
+    for i in 0..found.len() {
+        if s.places[i].is_empty() && !found[i] { continue }
+        for m in more { s.places[i].push(m) }
+        s.places[i].sort()
+    }
+    true
+}
+
 /// Like `run_rules`, for text where a word can hide behind a letter that only looks different.
 priv fn Detector.run_rules_slowly(
     d: Detector, mut s: Scanner, mut piece: Piece, raw: [u8], text: [u8], view_text: [u8], origin: Origin, decoder: Option<view Decoder>,
     mut out: Vec<Finding>,
 ) {
-    let low = lower_bytes(text)
-    for at in d.active {
-        let rule = d.config.rules[at]
-        let found = rule.keywords.is_empty()
-        for word in rule.keywords { if !found && index_of(low, word).is_some() { found = true } }
-        if found { d.run_rule(mut s, mut piece, raw, text, view_text, rule, [], origin, decoder, false, mut out) }
+    let found: Vec<bool> = [d.config.rules[at].keywords.is_empty() for at in d.active]
+    let hits: Vec<(u32, u32)> = []
+    d.words.find(lower_bytes(text), mut hits)
+    for (word, _) in hits { if word.to_u64() < d.word_rules.len() { for rule in d.word_rules[word.to_u64()] { found[rule.to_u64()] = true } } }
+    for i in 0..d.active.len() {
+        let rule = d.config.rules[d.active[i]]
+        if found[i] { d.run_rule(mut s, mut piece, raw, text, view_text, rule, [], origin, decoder, false, mut out) }
     }
 }
 
@@ -351,12 +387,7 @@ priv fn Detector.run_rule(
 /// Every match in `text`, looking only near the rule's words when that is enough.
 fn Tool.find(mut t: Tool, text: [u8], places: [u32]) -> Vec<(u64, u64)> {
     if t.near is .Some(near) && !places.is_empty() {
-        let ordered = true
-        for i in 1..places.len() { if places[i] < places[i - 1] { ordered = false } }
-        if ordered { return t.regex.find_near(near, mut t.cache, mut t.rest, text, places) }
-        let sorted = places.to_vec()
-        sorted.sort()
-        return t.regex.find_near(near, mut t.cache, mut t.rest, text, sorted)
+        return t.regex.find_near(near, mut t.cache, mut t.rest, text, places)
     }
     t.regex.find_all(mut t.cache, text)
 }
