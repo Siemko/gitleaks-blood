@@ -326,6 +326,38 @@ def config_cases(rng, args):
     yield Case(["dir", "-l", "debug"], {".gitleaks.toml/x": rule, **sample})
     yield Case(["dir", "-l", "debug", "a.py"], {".gitleaks.toml": rule, **sample})
 
+TOML_VALUES = ["1", "0", "-1", "+5", "1_000", "0x1F", "0o17", "0b11", "1.5", "-0.0", "1e3", "3.5", "inf", "-inf", "nan", "true", "false", "''", '""', '"r"', "'AKIA[A-Z0-9]+'", "\'\'\'AKIA[A-Z0-9]{16}\'\'\'", '"""AKIA.*"""', "'aws'",
+    '"a\\nb"', '"\\u00e9\\U0001F600"', '"\\x"', '"\\uD800"', '"""\nAKIA\\\n   I"""', "\'\'\'\n(?i)secret\'\'\'", "[]", "['akia']", "['AWS', 'key']", "[1, 2]", "[1, 'a']", "[['a'], ['b']]", "[ 'a',\n 'b', # c\n ]", "[,]", "['a',,]", "{}", "{ id = 'x' }", "{ regexes = ['AKIA'] }", "{ paths = ['a.py'], }", "[{ paths = ['b.py'] }]",
+    "[{ id = 'q', regex = 'aws' }]", "2024-01-02", "2024-01-02T03:04:05Z", "2024-01-02 03:04:05.123+01:00", "03:04:05", "2024-13-01", "2024-01-02T03:04", "'and'", "'OR'", "'line'", "'match'", "'8.0.0'", "'v9.1'", "'(x'", "'a.py'", "'\u017c'", "01", "1__0", ".5", "5.", "1e", "0x", "tru", "'open", '"open', "[1", "{ a = 1", "@", "", "99999999999999999999", "9223372036854775807", "\'\'\'open"]
+TOML_KEYS = {"": ["title", "description", "minVersion", "version", "rules", "allowlist", "allowlists", "extend", "x"], "rules": ["id", "ID", "description", "regex", "path", "entropy", "secretGroup", "keywords", "tags", "skipReport", "allowlist", "allowlists", "required", "nope"],
+    "allowlist": ["description", "condition", "commits", "paths", "regexTarget", "regexes", "stopwords", "targetRules"], "extend": ["path", "url", "useDefault", "disabledRules"], "required": ["id", "withinLines", "withinColumns"]}
+TOML_FITTING = {"id": ["'r'", "'q'"], "regex": ["'AKIA[A-Z0-9]+'", "'(aws)(_)'"], "path": ["'a.*'"], "keywords": ["['akia']"], "tags": ["['a']"], "entropy": ["2", "3.5"], "secretGroup": ["0", "1", "2"], "regexes": ["['AKIA']"], "paths": ["['a.py']", "['b']"], "commits": ["['abc']"], "stopwords": ["['imno']"], "condition": ["'AND'"],
+    "regexTarget": ["'line'", "'match'"], "useDefault": ["true"], "disabledRules": ["['aws-access-token']"], "targetRules": ["['r']"], "withinLines": ["3"], "withinColumns": ["10"], "minVersion": ["'8.0.0'"], "title": ["'t'"], "description": ["'d'"], "skipReport": ["true", "false"]}
+
+def toml_text(rng):
+    out, kind = [], ""
+    for _ in range(rng.randint(1, 5)):
+        for _ in range(rng.randint(0, 4) if kind else rng.randint(0, 2)):
+            key = rng.choice(TOML_KEYS[kind])
+            value = rng.choice(TOML_FITTING[key]) if key in TOML_FITTING and rng.random() < 0.8 else rng.choice(TOML_VALUES)
+            if rng.random() < 0.05: key = rng.choice([f'"{key}"', f"'{key}'", key + ".a", key.upper(), key + " . b", "", "a b", "\u017c", f"allowlist.{key}", "'a.b'", "\"\\u0061\""])
+            out.append(key + rng.choice([" = "] * 12 + ["=", " =\n", "  =  ", " "]) + value + rng.choice([""] * 12 + [" # note", " x", "\r", "\t", " \0", " # \x01"]))
+        header, kind = rng.choice([("[[rules]]", "rules")] * 5 + [("[[rules.allowlists]]", "allowlist")] * 3 + [("[rules.allowlist]", "allowlist"), ("[allowlist]", "allowlist"), ("[[allowlists]]", "allowlist"), ("[[allowlists]]", "allowlist"), ("[extend]", "extend"), ("[[rules.required]]", "required"),
+            ("[rules]", "rules"), ("[[rules.allowlist]]", "allowlist"), ("[allowlists]", "allowlist"), ("[[extend]]", "extend"), ("[rules.x.y]", "rules"), ("[ a . 'b' ]", ""), ("[", ""), ("[[rules]", "rules"), ("[]", ""), ("[[ rules ]] # x", "rules"), ("[title]", ""), ("[Rules]", "rules")])
+        out.append(header)
+        if kind == "rules" and rng.random() < 0.8: out += [f"id = '{rng.choice('rrq')}'", "regex = 'AKIA[A-Z0-9]+'"]
+        if kind == "allowlist" and rng.random() < 0.6: out.append("paths = ['zzz']")
+    text = "\n".join(out) + rng.choice(["\n", "", "\r\n"])
+    if rng.random() < 0.15:
+        at = rng.randrange(len(text) + 1)
+        text = text[:at] + rng.choice(["", "\n", "'", '"', "]", "[", "=", ".", "\x7f", "\ufeff", " "]) + text[at + rng.randint(0, 2):]
+    return text
+
+def toml_cases(rng, args):
+    """Configs with random keys and values, some of them wrong."""
+    for _ in range(args.count):
+        yield Case(["dir", "--no-banner", "-v", "-c", ".c.toml", "-l", rng.choice(["info", "debug", "debug", "trace"])], {".c.toml": toml_text(rng), "a.py": SAMPLE})
+
 def file_cases(rng, args):
     """Folders, links, rights, ignored findings and baselines."""
     f = {"b/a.py": SAMPLE, "b-c": SAMPLE, "b/z/q": SAMPLE, "a.txt": "", "x.browser.js": SAMPLE, "c.png": SAMPLE, "node_modules/x.js": SAMPLE, ".git/config": SAMPLE, "d.bin": b"\x7fELF" + b"\0" * 60 + SAMPLE.encode()}
@@ -650,7 +682,7 @@ def random_cases(rng, args):
         if rng.random() < .1: argv += [f"--redact={rng.randint(0, 110)}"]
         yield Case(argv, files, setup=setup)
 
-GROUPS = {"flags": flag_cases, "complete": complete_cases, "broken": broken_cases, "template": template_cases, "text": text_cases, "config": config_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "damaged": damaged_cases, "random": random_cases}
+GROUPS = {"flags": flag_cases, "complete": complete_cases, "broken": broken_cases, "template": template_cases, "text": text_cases, "config": config_cases, "toml": toml_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "damaged": damaged_cases, "random": random_cases}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

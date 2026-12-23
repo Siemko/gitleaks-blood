@@ -43,7 +43,8 @@ pub struct Detector {
 pub struct Origin {
     pub file: Vec<u8> = []
     pub symlink: Vec<u8> = []
-    /// The path in its Windows form, on Windows.
+    /// The path as it is written on Windows, which a pattern may expect there.
+    pub windows_file: Vec<u8> = []
     pub commit: Option<Commit> = .None
 }
 
@@ -71,7 +72,7 @@ pub struct Scanner {
 }
 
 /// A pattern in the form that does the work.
-priv struct Tool {
+struct Tool {
     regex: goregexp.Regexp
     cache: goregexp.Cache
     near: Option<goregexp.Near>
@@ -142,7 +143,7 @@ fn Detector.watch(d: Detector, done: std.sync.WaitFlag) needs { std.sys.Clock } 
 }
 
 /// The tool for a pattern. There is none if the pattern is bad, which the config was checked for.
-priv fn Scanner.tool(mut s: Scanner, p: Pattern, words: Vec<str>) -> Option<u64> {
+fn Scanner.tool(mut s: Scanner, p: Pattern, words: Vec<str>) -> Option<u64> {
     if s.slots[p.id] > 0 { return .Some(s.slots[p.id].to_u64() - 1) }
     let regex = compile(p.source) catch { BadConfig { .. } => return .None }
     let near: Option<goregexp.Near> = if words.is_empty() { .None } else { regex.near(words) }
@@ -154,7 +155,7 @@ priv fn Scanner.tool(mut s: Scanner, p: Pattern, words: Vec<str>) -> Option<u64>
     .Some(s.tools.len() - 1)
 }
 
-priv fn Scanner.matches(mut s: Scanner, p: Option<Pattern>, text: [u8]) -> bool {
+fn Scanner.matches(mut s: Scanner, p: Option<Pattern>, text: [u8]) -> bool {
     let .Some(p) = p else { return false }
     s.fits(p, text)
 }
@@ -165,13 +166,18 @@ priv fn Scanner.fits(mut s: Scanner, p: Pattern, text: [u8]) -> bool {
     if clean is .Some(c) { s.tools[at].is_match(c) } else { s.tools[at].is_match(text) }
 }
 
+/// Whether a pattern matches the path of a file, as it is written anywhere.
+priv fn Scanner.names_file(mut s: Scanner, p: Option<Pattern>, origin: Origin) -> bool {
+    (!origin.file.is_empty() && s.matches(p, origin.file)) || (!origin.windows_file.is_empty() && s.matches(p, origin.windows_file))
+}
+
 /// Whether a file or commit is left out, by the checks that need nothing else.
 priv fn Scanner.origin_allowed(mut s: Scanner, lists: Vec<Allowlist>, origin: Origin, note: str, rule: str) -> bool {
     if origin.file.is_empty() && origin.commit.is_none() { return false }
     for a in lists {
         if a.commits.is_empty() && a.paths.is_none() { continue }
         let commit = commit_allowed(a, origin)
-        let path = !origin.file.is_empty() && s.matches(a.paths, origin.file)
+        let path = s.names_file(a.paths, origin)
         let allowed = if a.all {
             // The rest is checked with the finding.
             if a.regexes.is_some() || !a.stop_words.is_empty() { continue }
@@ -215,7 +221,7 @@ pub fn Scanner.path_allowed(mut s: Scanner, d: Detector, path: [u8]) -> bool {
 }
 
 /// What is known about a piece of text while it is scanned.
-priv struct Piece {
+struct Piece {
     /// The line it starts on.
     first_line: i64
     /// Where the line breaks are, once a match needs them.
@@ -308,7 +314,7 @@ priv fn Detector.run_rule(
     if rule.skip_report && !nested { return }
     if s.origin_allowed(rule.allowlists, origin, "skipping file: rule allowlist", rule.id) { return }
     if rule.path is .Some(p) {
-        let fits = s.fits(p, origin.file)
+        let fits = s.fits(p, origin.file) || (!origin.windows_file.is_empty() && s.fits(p, origin.windows_file))
         if rule.regex.is_none() && decoder.is_none() {
             if fits { out.push(path_finding(rule, origin)) }
             return
@@ -343,7 +349,7 @@ priv fn Detector.run_rule(
 }
 
 /// Every match in `text`, looking only near the rule's words when that is enough.
-priv fn Tool.find(mut t: Tool, text: [u8], places: [u32]) -> Vec<(u64, u64)> {
+fn Tool.find(mut t: Tool, text: [u8], places: [u32]) -> Vec<(u64, u64)> {
     if t.near is .Some(near) && !places.is_empty() {
         let ordered = true
         for i in 1..places.len() { if places[i] < places[i - 1] { ordered = false } }
@@ -493,7 +499,7 @@ priv fn Scanner.finding_allowed(
         let allowed = regex || word.is_some()
         if a.all {
             commit = commit_allowed(a, origin)
-            path = !origin.file.is_empty() && s.matches(a.paths, origin.file)
+            path = s.names_file(a.paths, origin)
             allowed = (a.commits.is_empty() || commit) && (a.paths.is_none() || path) && (a.regexes.is_none() || regex)
                 && (a.stop_words.is_empty() || word.is_some())
         }
@@ -543,7 +549,7 @@ priv struct Place {
 
 /// The lines and columns of a match. Columns count from 1, and after the first line from the line
 /// break before it.
-priv fn Piece.locate(mut p: Piece, raw: [u8], start: u64, end: u64) -> Place {
+fn Piece.locate(mut p: Piece, raw: [u8], start: u64, end: u64) -> Place {
     if p.breaks.is_none() {
         let list: Vec<u32> = []
         let at: u64 = 0

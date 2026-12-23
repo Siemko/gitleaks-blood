@@ -90,7 +90,7 @@ fn run_git(args: Vec<str>, folder: str, limit: u64, mut out: std.bytes.Bytes) ->
     } }
 }
 
-priv fn git_options(input: bool) -> std.sys.SpawnOptions {
+fn git_options(input: bool) -> std.sys.SpawnOptions {
     std.sys.SpawnOptions {
         stdin: if input { .Pipe } else { .Null }, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true,
     }
@@ -100,7 +100,7 @@ priv fn spawn_problem(kind: std.sys.IoKind) -> str {
     if kind is .NotFound { "exec: \"git\": executable file not found in $$PATH" } else { "fork/exec git: ${io_reason(kind)}" }
 }
 
-priv fn exit_code(status: std.sys.Exit) -> u8 {
+fn exit_code(status: std.sys.Exit) -> u8 {
     match status {
         .Code { code } => code,
         _ => 1,

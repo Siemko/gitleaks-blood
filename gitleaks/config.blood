@@ -123,7 +123,11 @@ priv fn parse_toml(text: str) -> toml.Value fails { BadConfig } {
 
 priv fn Reader.load(mut r: Reader, text: str, path: str, mut logs: Logs) -> Config needs { std.sys.Fs } fails { BadConfig } {
     let root = parse_toml(text)?
-    if r.check { check_shape(root)? }
+    // The built-in config has nothing to settle.
+    if r.check {
+        root = settle(lower_keys(root))
+        check_shape(root)?
+    }
     let c = Config {
         title: str_of(root, "title"), description: str_of(root, "description"), rules: [], places: Map.new<str, u64>(), order: [],
         allowlists: [], min_version: str_of(root, "minVersion"), path: path.clone(),
@@ -448,6 +452,58 @@ priv fn version_before(a: Version, b: Version) -> bool {
 
 // Reading values the lenient way viper does.
 
+/// `v` with every key in lowercase. Of two that are the same then, one that wasn't lowercase counts.
+priv fn lower_keys(v: toml.Value) -> toml.Value {
+    match v {
+        .Array { items } => toml.Value.Array { items: [lower_keys(i) for i in items] },
+        .Table { entries } => {
+            let out: Vec<toml.Entry> = []
+            for e in entries {
+                let low = std.text.lower(e.key)
+                let old: Option<u64> = .None
+                for i in 0..out.len() { if out[i].key == low { old = .Some(i) } }
+                if old is .Some(i) {
+                    if low != e.key { out[i].value = lower_keys(e.value) }
+                } else { out.push(toml.Entry { key: low, value: lower_keys(e.value) }) }
+            }
+            toml.Value.Table { entries: out }
+        },
+        _ => v.clone(),
+    }
+}
+
+/// What viper makes of a config: tables outside of lists only count by what is in them, and a dot in a name
+/// is as good as a table.
+priv fn settle(root: toml.Value) -> toml.Value {
+    let leaves: Vec<(Vec<str>, toml.Value)> = []
+    find_leaves(root, "", mut leaves)
+    let out: Vec<toml.Entry> = []
+    for (path, value) in move leaves { put_leaf(mut out, path, 0, move value) }
+    toml.Value.Table { entries: out }
+}
+
+priv fn find_leaves(v: toml.Value, before: str, mut out: Vec<(Vec<str>, toml.Value)>) {
+    let toml.Value.Table { entries } = v else { return }
+    for e in entries {
+        let name = "$before${e.key}"
+        if e.value is .Table { .. } { find_leaves(e.value, "$name.", mut out) } else { out.push((name.split("."), e.value.clone())) }
+    }
+}
+
+priv fn put_leaf(mut entries: Vec<toml.Entry>, path: Vec<str>, at: u64, move value: toml.Value) {
+    let place = entries.len()
+    for i in 0..entries.len() { if entries[i].key == path[at] { place = i } }
+    if place == entries.len() { entries.push(toml.Entry { key: path[at].clone(), value: toml.Value.Table { entries: [] } }) }
+    if at + 1 == path.len() {
+        entries[place].value = move value
+        return
+    }
+    let inner: Vec<toml.Entry> = []
+    if entries[place].value is .Table { entries: old } { inner = old.clone() }
+    put_leaf(mut inner, path, at + 1, move value)
+    entries[place].value = toml.Value.Table { entries: inner }
+}
+
 /// The value under `name`, in any case.
 priv fn field(v: toml.Value, name: str) -> Option<view toml.Value> {
     let toml.Value.Table { entries } = v else { return .None }
@@ -462,6 +518,7 @@ priv fn items_of(v: toml.Value) -> Vec<toml.Value> {
     match v {
         .Array { items } => items.clone(),
         .Table { entries } => if entries.is_empty() { [] } else { [v.clone()] },
+        .Str { v: text } => if text.is_empty() { [] } else { [v.clone()] },
         _ => [v.clone()],
     }
 }
@@ -589,9 +646,9 @@ priv fn Shape.allowlist(mut s: Shape, v: toml.Value, name: str, targeted: bool) 
 
 priv fn Shape.table(mut s: Shape, v: toml.Value, name: str) -> bool {
     let got = match v {
-        .Table { .. } => return true,
+        // To Go a date is something with fields, only none that matter here.
+        .Table { .. } | .DateTime { .. } => return true,
         .Array { .. } => "slice",
-        .DateTime { .. } => "struct",
         _ => kind_name(v),
     }
     s.errors.push("'$name' expected a map, got '$got'")
@@ -645,7 +702,12 @@ priv fn kind_name(v: toml.Value) -> str {
         .Int { .. } => "int64",
         .Float { .. } => "float64",
         .Bool { .. } => "bool",
-        .DateTime { .. } => "time.Time",
+        .DateTime { kind, .. } => match kind {
+            .OffsetDateTime => "time.Time",
+            .LocalDateTime => "toml.LocalDateTime",
+            .LocalDate => "toml.LocalDate",
+            .LocalTime => "toml.LocalTime",
+        },
         .Array { .. } => "[]interface {}",
         .Table { .. } => "map[string]interface {}",
     }
@@ -661,12 +723,43 @@ priv fn shown(v: toml.Value) -> str {
             parts.sort()
             "map[${std.text.join(parts, " ")}]"
         },
+        .DateTime { raw, kind } => shown_date(raw, kind is .OffsetDateTime),
         _ => text_in(v) ?? "",
     }
 }
 
+/// A date the way Go writes it.
+priv fn shown_date(raw: str, zoned: bool) -> str {
+    let b = std.bytes.of_str(raw)
+    let end = b.len()
+    let zone = ""
+    if zoned {
+        if b[end - 1] == 'Z' || b[end - 1] == 'z' {
+            end -= 1
+            zone = " +0000 UTC"
+        } else {
+            end -= 6
+            let sign = if b[end] == '-' { "-" } else { "+" }
+            let digits = "${raw[end + 1..end + 3]}${raw[end + 4..end + 6]}"
+            zone = if digits == "0000" { " +0000 UTC" } else { " $sign$digits $sign$digits" }
+        }
+    }
+    let text = raw[0..end].clone()
+    if b.len() > 10 && b[4] == '-' { text = "${raw[0..10]}${if zoned { " " } else { "T" }}${raw[11..end]}" }
+    let dot = std.bytes.find_byte(std.bytes.of_str(text), 0, text.len(), '.')
+    if dot < text.len() {
+        // Go counts nanoseconds.
+        text = text[0..std.num.min(text.len(), dot + 10)].clone()
+        if zoned { while text.ends_with("0") || text.ends_with(".") { text = text[0..text.len() - 1].clone() } }
+    }
+    "$text$zone"
+}
+
 /// The shortest decimal that reads back as `v`, without an exponent.
 priv fn go_float(v: f64) -> str {
+    if v != v { return "NaN" }
+    if v > 1.7976931348623157e308 { return "+Inf" }
+    if v < 0.0 - 1.7976931348623157e308 { return "-Inf" }
     let text = "$v"
     if text.ends_with(".0") { text[0..text.len() - 2].clone() } else { move text }
 }

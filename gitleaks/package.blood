@@ -10,6 +10,6 @@ Package {
         Dep { name: "toml", source: .Blood }
     ]
     caps: [.Clock, .Env, .Fs, .Process, .Random]
-    test_caps: [.Clock, .Env, .Fs, .Process, .Random]
+    test_caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler]
     ffi: Ffi { symbols: ["getcwd", "readlink"] }
 }

@@ -342,7 +342,7 @@ fn Detector.scan_stream(d: Detector, mut s: Scanner, text: [u8], cuts: [u64], ba
             s.place = .Some((base + ahead, reads.held))
             return at > 0
         }
-        let (stop, dry) = safe_end(text[0..reads.len], at, ahead)
+        let (stop, dry) = safe_end(text[0..reads.len], at, ahead, MAX_PEEK)
         if dry && end.fault.is_empty() { fault = end.again.clone() }
         if dry && !fault.is_empty() {
             s.logs.say(.Error, "", stream_fields(origin, "could not read file: could not read until safe boundary: $fault"))
@@ -431,8 +431,9 @@ priv fn stream_fields(origin: Origin, problem: str) -> Vec<(str, Field)> {
     out
 }
 
-/// Where to end a chunk: at an empty line, if there is one soon. Also tells whether the text ended first.
-priv fn safe_end(text: [u8], start: u64, end: u64) -> (u64, bool) {
+/// Where to end a chunk: at an empty line, if there is one in the next `most` bytes. Also tells whether the text
+/// ended first.
+fn safe_end(text: [u8], start: u64, end: u64, most: u64) -> (u64, bool) {
     let breaks: u64 = 0
     let i = end
     while i > start && is_blank(text[i - 1]) {
@@ -452,7 +453,7 @@ priv fn safe_end(text: [u8], start: u64, end: u64) -> (u64, bool) {
         } else if !is_blank(b) {
             breaks = 0
         }
-        if stop - end >= MAX_PEEK { break }
+        if stop - end >= most { break }
         if stop == text.len() { return (stop, true) }
         stop += 1
     }

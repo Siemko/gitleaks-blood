@@ -1,7 +1,7 @@
 /// Findings from an earlier report, which are not worth reporting again.
 namespace gitleaks
 
-priv struct NotAReport {}
+struct NotAReport {}
 
 /// Read the findings of a JSON report. Nothing when it isn't one.
 pub fn read_report(text: [u8]) -> Option<Vec<Finding>> {
@@ -12,20 +12,25 @@ pub fn read_report(text: [u8]) -> Option<Vec<Finding>> {
         let out: Vec<Finding> = []
         for i in 0..root.len() {
             let .Some(item) = root.at_view(i) else { break }
-            if !item.is_object() && !item.is_null() { fail NotAReport {} }
-            out.push(Finding {
-                rule: text_of(item, "RuleID")?, description: text_of(item, "Description")?, start_line: number_of(item, "StartLine")?,
-                end_line: number_of(item, "EndLine")?, start_column: number_of(item, "StartColumn")?, end_column: number_of(item, "EndColumn")?,
-                line: [], matched: bytes_of(item, "Match")?, secret: bytes_of(item, "Secret")?, file: bytes_of(item, "File")?,
-                symlink: bytes_of(item, "SymlinkFile")?, commit: text_of(item, "Commit")?, link: bytes_of(item, "Link")?,
-                entropy: entropy_of(item)?, author: bytes_of(item, "Author")?, email: bytes_of(item, "Email")?, date: text_of(item, "Date")?,
-                message: bytes_of(item, "Message")?, tags: [], fingerprint: bytes_of(item, "Fingerprint")?, required: [],
-            })
+            out.push(read_finding(item)?)
         }
         .Some(out)
     } catch {
         NotAReport {} => .None,
         std.json.Bad { .. } => .None,
+    }
+}
+
+/// Read one finding of a JSON report.
+fn read_finding(item: std.json.Value) -> Finding fails { NotAReport } {
+    if !item.is_object() && !item.is_null() { fail NotAReport {} }
+    Finding {
+        rule: text_of(item, "RuleID")?, description: text_of(item, "Description")?, start_line: number_of(item, "StartLine")?,
+        end_line: number_of(item, "EndLine")?, start_column: number_of(item, "StartColumn")?, end_column: number_of(item, "EndColumn")?,
+        line: [], matched: bytes_of(item, "Match")?, secret: bytes_of(item, "Secret")?, file: bytes_of(item, "File")?,
+        symlink: bytes_of(item, "SymlinkFile")?, commit: text_of(item, "Commit")?, link: bytes_of(item, "Link")?,
+        entropy: entropy_of(item)?, author: bytes_of(item, "Author")?, email: bytes_of(item, "Email")?, date: text_of(item, "Date")?,
+        message: bytes_of(item, "Message")?, tags: [], fingerprint: bytes_of(item, "Fingerprint")?, required: [],
     }
 }
 
