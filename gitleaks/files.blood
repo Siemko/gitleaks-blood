@@ -451,12 +451,35 @@ fn Detector.scan_stream(d: Detector, mut s: Scanner, text: [u8], cuts: [u64], ba
     let reads = Reads { cuts, next: 0, base, len: text.len(), hold: end.hold, strict: end.most < text.len() }
     let fault = end.fault.clone()
     let chunk = std.num.min(CHUNK, end.gulp)
+    let late = false
     while true {
         if d.is_late() { return at > 0 }
-        let late = false
+        // Nothing comes after a read that went wrong.
+        let over = late
+        late = false
         if ahead == at {
             reads.len = text.len()
-            if !fault.is_empty() && at + chunk > text.len() { reads.len = std.num.min(reads.len, std.num.max(at, end.sure)) }
+            if !fault.is_empty() && at + chunk > text.len() && end.sure < text.len() {
+                let ready = at + if over { 0 } else { end.ready(text, at, base) }
+                reads.len = std.num.min(reads.len, std.num.max(ready, end.sure))
+                let from = std.num.max(ready, std.num.max(end.raw_from, base) - base)
+                if from < reads.len && !end.raw.is_empty() {
+                    // This is the last read, and its text is never looked into.
+                    let last = text[at..reads.len].to_vec()
+                    for i in from..reads.len { last[i - at] = end.raw[base + i - end.raw_from] }
+                    if lines == 0 && binary_kind(last) is .Some(kind) {
+                        s.say_binary(kind, origin)
+                        return at > 0
+                    }
+                    let boundary = ""
+                    if safe_end(last, 0, last.len(), MAX_PEEK).1 { boundary = "could not read until safe boundary: " } else {
+                        s.logs.say(.Warn, "issue reading file", [("error", Field.Text { text: end.fault.clone() })])
+                        s.logs.say(.Error, "", stream_fields(origin, end.fault))
+                    }
+                    s.logs.say(.Error, "", stream_fields(origin, "could not read file: $boundary$fault"))
+                    return true
+                }
+            }
             ahead = reads.stop(mut s.flow, at, chunk)
             if end.gulp == PIPE_SIZE && std.os.target() == .Linux {
                 // A pipe there holds 16 pages, and the first one may be used up in part.

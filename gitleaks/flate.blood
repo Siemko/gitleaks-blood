@@ -21,6 +21,13 @@ struct End {
     again: str = ""
     /// A read that runs into the fault gets nothing after this place.
     sure: u64 = std.u64.MAX
+    /// The filters that hold some bytes back between reads, the last one first, and where what they
+    /// work on starts in the whole.
+    holders: Vec<Filter> = []
+    start: u64 = 0
+    /// What such a read gets from `raw_from` in the whole on, which no filter turned back.
+    raw: Vec<u8> = []
+    raw_from: u64 = 0
     /// A read that goes past this place gets nothing at all.
     most: u64 = std.u64.MAX
     /// Which kind of `Flow` the reads go through, if it matters.

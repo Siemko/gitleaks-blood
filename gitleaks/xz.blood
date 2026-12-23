@@ -24,14 +24,26 @@ priv struct Unxz {
     out: Vec<u8>
     /// Up to here the output was handed out, when that isn't all of it.
     sure: u64
+    holders: Vec<Filter>
+    start: u64
+    raw: Vec<u8>
+    raw_from: u64
     kind: u8
     /// The sizes of the blocks so far.
     blocks: Vec<(u64, u64)>
 }
 
 /// `edges` tells where the reads of the input end.
-fn unxz(input: [u8], move edges: Vec<u64>, source: End) -> Option<Stream> {
-    let x = Unxz { at: 0, edges, next: 0, edge: 0, known: 0, short: false, closed: true, seen: 0, fault: source.fault.clone(), out: [], sure: std.u64.MAX, kind: 0, blocks: [] }
+fn unxz(all: [u8], move edges: Vec<u64>, source: End) -> Option<Stream> {
+    let input = all
+    let n = edges.len()
+    let last: u64 = if n < 2 { 0 } else { edges[n - 2] }
+    // The original throws away what comes along with a mistake.
+    if n > 0 && source.late && !source.fault.is_empty() && input.len() - last < XZ_INPUT {
+        input = input[0..last]
+        edges.truncate(n - 1)
+    }
+    let x = Unxz { at: 0, edges, next: 0, edge: 0, known: 0, short: false, closed: true, seen: 0, fault: source.fault.clone(), out: [], sure: std.u64.MAX, holders: [], start: 0, raw: [], raw_from: 0, kind: 0, blocks: [] }
     try { x.head(input)? } catch { Broken { .. } => return .None }
     let wrong = try {
         while true {
@@ -56,8 +68,8 @@ fn unxz(input: [u8], move edges: Vec<u64>, source: End) -> Option<Stream> {
         }
         if std.num.max(x.at, x.seen) <= first { return .None }
     }
-    let Unxz { out, sure, .. } = move x
-    .Some(Stream { text: out, cuts: [], end: End { fault: wrong, late: true, sure } })
+    let Unxz { out, sure, holders, start, raw, raw_from, .. } = move x
+    .Some(Stream { text: out, cuts: [], end: End { fault: wrong, late: true, sure, holders, start, raw, raw_from } })
 }
 
 priv fn unxz_error(what: str) -> Broken { Broken { reason: "xz: $what" } }
@@ -200,16 +212,17 @@ priv fn Unxz.block(mut x: Unxz, input: [u8]) fails { Broken } {
     } catch { Broken { reason } => .Some(Broken { reason }) }
     // A read that goes wrong gives what it has without turning it back, and one that ends too early
     // keeps what it can't turn back yet.
-    let good = if wrong is .None || x.short { x.out.len() } else { std.num.max(x.known, start) }
-    let i = filters.len()
-    while i > 0 {
-        i -= 1
-        let (kind, n) = filters[i]
-        if jumps(kind) is .Some(f) {
-            let done = unfilter(f, mut x.out, start, good, n)
-            if !(wrong is .None) { good = done }
-        } else { undelta(mut x.out, start, n.to_u64()) }
+    if !(wrong is .None) && !x.short {
+        x.start = start
+        for (kind, _) in filters { if jumps(kind) is .Some(f) { x.holders.push(f) } }
+        x.raw_from = std.num.max(x.known, start)
+        if !x.holders.is_empty() && x.sure > x.raw_from && x.raw_from < x.out.len() {
+            let raw = x.out.clone()
+            let _ = turn_back(mut raw, filters, start, x.raw_from, true)
+            x.raw = raw[x.raw_from..raw.len()].to_vec()
+        }
     }
+    let good = turn_back(mut x.out, filters, start, x.out.len(), !(wrong is .None))
     if x.short { x.out.truncate(good) }
     let used = x.at - after
     let given = x.out.len() - start
@@ -234,6 +247,46 @@ priv fn Unxz.block(mut x: Unxz, input: [u8]) fails { Broken } {
     let check: u64 = if x.kind == 0 { 0 } else if x.kind == 1 { 4 } else if x.kind == 4 { 8 } else { 32 }
     x.blocks.push((head + used + check, given))
 }
+
+/// Undo the filters from `start` to `end`. Returns how far that went, if what comes next is missing.
+priv fn turn_back(mut out: Vec<u8>, filters: Vec<(u8, u32)>, start: u64, end: u64, missing: bool) -> u64 {
+    let good = end
+    let i = filters.len()
+    while i > 0 {
+        i -= 1
+        let (kind, n) = filters[i]
+        if jumps(kind) is .Some(f) {
+            let done = unfilter(f, mut out, start, good, n)
+            if missing { good = done }
+        } else { undelta(mut out, start, n.to_u64()) }
+    }
+    good
+}
+
+/// How many bytes the filters have ready after a read that ended at `at`, where `text` starts at
+/// `base` in the whole.
+fn End.ready(e: End, text: [u8], at: u64, base: u64) -> u64 {
+    if at == 0 || base + at <= e.start { return 0 }
+    let to = at
+    for f in e.holders {
+        let done = base + to - e.start
+        let i = std.num.min(to, text.len())
+        let rest = match f {
+            .X86 => {
+                let n = std.num.min(done, 4)
+                for k in 5u64..9 { if i >= k && b_jump(text, i - k) { n = k - 5 } }
+                n
+            },
+            .Thumb => if done < 4 { done } else if done % 2 == 0 && i >= 4 && text[i - 3] & 0xf8 == 0xf0 && text[i - 1] & 0xf8 == 0xf8 { 0 } else { 2 + done % 2 },
+            .Itanium => done % 16,
+            _ => done % 4,
+        }
+        if rest > 0 { to += 16 - rest }
+    }
+    to - at
+}
+
+priv fn b_jump(text: [u8], i: u64) -> bool { text[i] & 0xfe == 0xe8 && (text[i + 4] == 0 || text[i + 4] == 255) }
 
 priv fn jumps(kind: u8) -> Option<Filter> {
     match kind { 4 => .Some(.X86), 5 => .Some(.PowerPc), 6 => .Some(.Itanium), 7 => .Some(.Arm), 8 => .Some(.Thumb), 9 => .Some(.Sparc), _ => .None }
