@@ -1,0 +1,257 @@
+/// A simple way to get the values of all items. It knows `ref`, `concat`, `exec`, `fallback` and
+/// `remap`.
+namespace envspec
+
+pub struct ResolveError { pub message: str }
+
+/// A value without anything left to work out.
+pub enum Plain {
+    Undefined,
+    Bool(bool),
+    /// As it is written, which is how JavaScript writes it too.
+    Number(str),
+    Text(str),
+    List(Vec<Plain>),
+    Object(Vec<(str, Plain)>),
+    /// What `regex(...)` stands for as an argument with a key.
+    Regex { pattern: str, flags: str },
+}
+
+/// Set a key, also when it is there already.
+priv fn set_key(mut list: Vec<(str, Plain)>, key: str, move value: Plain) {
+    for i in 0..list.len() {
+        if list[i].0 == key {
+            list[i].1 = value
+            return
+        }
+    }
+    list.push((key.clone(), value))
+}
+
+/// The scalar, with everything as it was written.
+pub fn Static.plain(s: Static) -> Plain {
+    match s.value {
+        .Undefined => .Undefined,
+        .Bool(b) => .Bool(b),
+        .Text(t) => .Text(t.clone()),
+        .Number(_) => {
+            let text = ""
+            s.push_plain(mut text)
+            .Number(text)
+        },
+    }
+}
+
+/// The object, without the values that are calls.
+pub fn List.plain_object(l: List) -> Plain {
+    let out: Vec<(str, Plain)> = []
+    for e in l.values {
+        let key = e.key.clone() ?? ""
+        match e.value {
+            .Static(s) => set_key(mut out, key, s.plain()),
+            .Object(o) => set_key(mut out, key, o.plain_object()),
+            .Array(a) => set_key(mut out, key, a.plain_array()),
+            _ => {},
+        }
+    }
+    .Object(out)
+}
+
+/// The array, with calls as undefined.
+pub fn List.plain_array(l: List) -> Plain {
+    let out: Vec<Plain> = []
+    for e in l.values {
+        out.push(match e.value {
+            .Static(s) => s.plain(),
+            .Object(o) => o.plain_object(),
+            .Array(a) => a.plain_array(),
+            _ => .Undefined,
+        })
+    }
+    .List(out)
+}
+
+/// The arguments, as a list when none has a key and as an object when all have one. Nothing when it
+/// is a mix, or when one without a key isn't just a text, number or so.
+pub fn List.plain_args(l: List) -> Option<Plain> {
+    let list: Vec<Plain> = []
+    let keyed: Vec<(str, Plain)> = []
+    let count: u64 = 0
+    for e in l.values {
+        if e.key is .Some(key) {
+            count += 1
+            if e.value is .Static(s) {
+                set_key(mut keyed, key, s.plain())
+            } else if e.value is .Call(c) && c.name == "regex" {
+                let args: Vec<Plain> = [if a.value is .Static(s) && a.key is .None { s.plain() } else { .Undefined } for a in c.args.values]
+                if !args.is_empty() && args[0] is .Text(pattern) {
+                    let flags = if args.len() > 1 && args[1] is .Text(f) { f.clone() } else { "" }
+                    set_key(mut keyed, key, .Regex { pattern: pattern.clone(), flags })
+                }
+            }
+        } else if e.value is .Static(s) {
+            list.push(s.plain())
+        } else {
+            return .None
+        }
+    }
+    if count == 0 { return .Some(.List(list)) }
+    if count == l.values.len() { .Some(.Object(keyed)) } else { .None }
+}
+
+priv fn refuse(message: str) -> ResolveError { ResolveError { message: message.clone() } }
+
+/// The values of all items. Those in `env` win over the ones in the file.
+pub fn File.resolve(f: File, env: Vec<(str, str)>) -> Vec<(str, Plain)> needs { std.sys.Process } fails { ResolveError } {
+    let done: Vec<(str, Plain)> = []
+    for n in f.contents {
+        let .Item(item) = n else { continue }
+        let value: Plain = .Undefined
+        if named(env, item.key) is .Some(text) && !text.is_empty() {
+            value = .Text(text)
+        } else if item.value() is .Some(v) {
+            value = value_of(v, env, done)?
+        }
+        set_key(mut done, item.key, value)
+    }
+    done
+}
+
+priv fn named(env: Vec<(str, str)>, name: str) -> Option<str> {
+    for (key, value) in env { if key == name { return .Some(value.clone()) } }
+    .None
+}
+
+/// The value as a text, like `String` in JavaScript.
+pub fn Plain.text(r: Plain) -> str {
+    match r {
+        .Undefined => "undefined",
+        .Bool(b) => if b { "true" } else { "false" },
+        .Number(n) => n.clone(),
+        .Text(t) => t.clone(),
+        .List(l) => joined(l, ","),
+        .Object(_) => "[object Object]",
+        .Regex { pattern, flags } => "/$pattern/$flags",
+    }
+}
+
+priv fn joined(list: Vec<Plain>, between: str) -> str {
+    let out = ""
+    for i in 0..list.len() {
+        if i > 0 { out.push(between) }
+        if !(list[i] is .Undefined) { out.push(list[i].text()) }
+    }
+    out
+}
+
+priv fn same(a: Plain, b: Plain) -> bool {
+    match (a, b) {
+        (.Undefined, .Undefined) => true,
+        (.Bool(x), .Bool(y)) => x == y,
+        (.Number(x), .Number(y)) => x == y,
+        (.Text(x), .Text(y)) => x == y,
+        _ => false,
+    }
+}
+
+priv fn value_of(v: Value, env: Vec<(str, str)>, done: Vec<(str, Plain)>) -> Plain needs { std.sys.Process } fails { ResolveError } {
+    match v {
+        .Static(s) => match s.unescaped() {
+            .Undefined => .Undefined,
+            .Bool(b) => .Bool(b),
+            .Number(_) => {
+                let text = ""
+                s.push_plain(mut text)
+                .Number(text)
+            },
+            .Text(t) => .Text(t),
+        },
+        .Array(l) => {
+            let out: Vec<Plain> = []
+            for e in l.values { out.push(value_of(e.value, env, done)?) }
+            .List(out)
+        },
+        .Object(l) => {
+            let out: Vec<(str, Plain)> = []
+            for e in l.values { set_key(mut out, e.key.clone() ?? "", value_of(e.value, env, done)?) }
+            .Object(out)
+        },
+        .Args(_) => .Undefined,
+        .Call(c) => call_value(c, env, done)?,
+    }
+}
+
+priv fn call_value(c: Call, env: Vec<(str, str)>, done: Vec<(str, Plain)>) -> Plain needs { std.sys.Process } fails { ResolveError } {
+    let args = c.args.values
+    match c.name {
+        "ref" => {
+            let plain: u64 = 0
+            let keyed: u64 = 0
+            for a in args { if a.key is .Some(_) { keyed += 1 } else if a.value is .Static(_) { plain += 1 } }
+            if plain < args.len() { fail refuse(if keyed == args.len() { "Invalid `ref` args" } else { "Invalid function args" }) }
+            if args.is_empty() { return .Text("") }
+            let .Static(s) = args[0].value else { fail refuse("Invalid function args") }
+            let name = ""
+            s.push_plain(mut name)
+            if named(env, name) is .Some(text) { return .Text(text) }
+            for (key, value) in done { if key == name && !(value is .Undefined) { return value.clone() } }
+            .Text("")
+        },
+        "concat" => {
+            let out: Vec<Plain> = []
+            for a in args {
+                if a.key is .Some(_) || !(a.value is .Static(_) || a.value is .Call(_)) { fail refuse("Invalid concat args") }
+                out.push(value_of(a.value, env, done)?)
+            }
+            .Text(joined(out, ""))
+        },
+        "exec" => {
+            if args.len() != 1 || args[0].key is .Some(_) || !(args[0].value is .Static(_) || args[0].value is .Call(_)) { fail refuse("Invalid `exec` args") }
+            let .Text(command) = value_of(args[0].value, env, done)? else { fail refuse("Invalid `exec` command") }
+            .Text(run(command, env, done)?)
+        },
+        "fallback" => {
+            for a in args {
+                if a.key is .Some(_) { fail refuse("Invalid `fallback` arg - should not be key-value pair") }
+                let value = value_of(a.value, env, done)?
+                if value is .Undefined || (value is .Text(t) && t.is_empty()) { continue }
+                return value
+            }
+            .Undefined
+        },
+        "remap" => {
+            if args.is_empty() || args[0].key is .Some(_) || !(args[0].value is .Static(_) || args[0].value is .Call(_)) { fail refuse("Expected first arg to be a static value or function call") }
+            let value = value_of(args[0].value, env, done)?
+            let i: u64 = 1
+            while i + 1 < args.len() {
+                if args[i].key is .Some(_) || args[i + 1].key is .Some(_) { fail refuse("`remap` args should not be key-value pairs") }
+                if same(value, value_of(args[i].value, env, done)?) { return value_of(args[i + 1].value, env, done)? }
+                i += 2
+            }
+            if i < args.len() {
+                if args[i].key is .Some(_) { fail refuse("`remap` args should not be key-value pairs") }
+                return value_of(args[i].value, env, done)?
+            }
+            value
+        },
+        _ => fail refuse("Unknown function: ${c.name}"),
+    }
+}
+
+/// What a command prints, without the space around it. It only gets the values so far and `env`.
+priv fn run(command: str, env: Vec<(str, str)>, done: Vec<(str, Plain)>) -> str needs { std.sys.Process } fails { ResolveError } {
+    let vars: Vec<str> = ["$key=${value.text()}" for (key, value) in done if !(value is .Undefined) && named(env, key) is .None]
+    for (key, value) in env { vars.push("$key=$value") }
+    let c = std.sys.command("/bin/sh")
+    std.sys.arg(mut c, "-c")
+    std.sys.arg(mut c, command)
+    c.env = .Some(vars)
+    let result: Option<std.sys.Output> = try std.sys.Process.run(c)
+    match result {
+        .Some(output) => {
+            let (from, to) = trimmed(output.stdout)
+            output.stdout[from..to].clone()
+        },
+        .None => fail refuse("Command failed: $command"),
+    }
+}

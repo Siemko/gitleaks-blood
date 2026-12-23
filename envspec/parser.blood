@@ -1,0 +1,554 @@
+/// Reads the grammar of env-spec. The first reading is fast. Only when that fails, a second one also
+/// notes what could have come next.
+namespace envspec
+
+/// Brackets can be this deep. The original runs out of stack at about 8,000.
+priv const DEEPEST: u64 = 1_000
+
+priv struct Parser {
+    at: u64
+    /// Whether to note what could have come next, for the message.
+    noting: bool
+    farthest: u64
+    wanted: Vec<str>
+    depth: u64
+    too_deep: bool
+}
+
+priv const LINE: str = "\"\\n\""
+priv const HASH: str = "\"#\""
+priv const AT: str = "\"@\""
+priv const EQUALS: str = "\"=\""
+priv const COMMA: str = "\",\""
+priv const DOLLAR: str = "\"$${\""
+priv const CLOSE: str = "\"}\""
+priv const BLANK: str = "[ \\t]"
+priv const SPACE: str = "[ \\t\\n]"
+priv const LETTER: str = "[a-zA-Z]"
+priv const IN_NAME: str = "[a-zA-Z0-9_]"
+priv const STARTS_KEY: str = "[a-zA-Z_]"
+priv const IN_KEY: str = "[a-zA-Z0-9_.\\-]"
+priv const REST: str = "[^\\n]"
+
+/// Note that `what` could have been here.
+@inline
+priv fn Parser.miss(mut p: Parser, what: str) {
+    if p.noting { p.note(what) }
+}
+
+priv fn Parser.note(mut p: Parser, what: str) {
+    if p.at < p.farthest { return }
+    if p.at > p.farthest {
+        p.farthest = p.at
+        p.wanted.clear()
+    }
+    for w in p.wanted { if w == what { return } }
+    p.wanted.push(what.clone())
+}
+
+@inline
+priv fn Parser.is_at(p: Parser, text: str, b: u8) -> bool { p.at < text.len() && text.byte(p.at) == b }
+
+@inline
+priv fn Parser.take(mut p: Parser, text: str, b: u8, what: str) -> bool {
+    if p.is_at(text, b) {
+        p.at += 1
+        return true
+    }
+    p.miss(what)
+    false
+}
+
+/// Skip spaces and tabs.
+@inline
+priv fn Parser.blank(mut p: Parser, text: str) {
+    while p.at < text.len() && (text.byte(p.at) == ' ' || text.byte(p.at) == '\t') { p.at += 1 }
+    p.miss(BLANK)
+}
+
+/// Skip everything until the end of the line.
+priv fn Parser.rest(mut p: Parser, text: str) {
+    p.at = std.bytes.find_byte(text, p.at, text.len(), '\n')
+    p.miss(REST)
+}
+
+/// The end of a line, maybe after spaces.
+priv fn Parser.line_end(mut p: Parser, text: str) -> bool {
+    let start = p.at
+    p.blank(text)
+    if p.take(text, '\n', LINE) || p.at == text.len() { return true }
+    p.at = start
+    false
+}
+
+priv fn Parser.span(p: Parser, start: u64) -> Option<Span> { .Some(Span { start: start.to_u32(), end: p.at.to_u32() }) }
+
+/// Read a whole file, or say what is wrong with it.
+fn read_nodes(text: str) -> Vec<Node> fails { SyntaxError } {
+    let p = Parser { at: 0, noting: false, farthest: 0, wanted: [], depth: 0, too_deep: false }
+    let contents = p.file(text)
+    if p.at == text.len() && !p.too_deep { return contents }
+    if p.too_deep { fail SyntaxError { message: "Maximum call stack size exceeded.", at: 0, expected: [], found: .None, start: Place.start(), end: Place.start() } }
+    p = Parser { at: 0, noting: true, farthest: 0, wanted: [], depth: 0, too_deep: false }
+    p.file(text)
+    p.miss("end of input")
+    fail syntax_error(text, p.farthest, p.wanted)
+}
+
+priv fn Parser.file(mut p: Parser, text: str) -> Vec<Node> {
+    let out: Vec<Node> = []
+    while p.at < text.len() || p.noting {
+        let .Some(node) = p.node(text) else { break }
+        out.push(node)
+    }
+    out
+}
+
+priv fn Parser.node(mut p: Parser, text: str) -> Option<Node> {
+    let start = p.at
+    // Comments go with the item after them, or are a block on their own.
+    let comments: Vec<Comment> = []
+    let last: Option<Comment> = .None
+    while true {
+        let back = p.at
+        let .Some(c) = p.comment(text) else { break }
+        if !p.take(text, '\n', LINE) {
+            // Only the end of the file can come here, or something wrong.
+            if p.line_end(text) { last = .Some(c) } else { p.at = back }
+            break
+        }
+        comments.push(c)
+    }
+    if last is .None {
+        let after = p.at
+        if p.item(text) is .Some((key, value, comment)) {
+            return .Some(.Item(ConfigItem.new(key, value, comments, comment, p.span(start))))
+        }
+        p.at = after
+    }
+    if comments.is_empty() && last is .None {
+        if p.divider(text) is .Some(d) { return .Some(.Divider(d)) }
+        p.blank(text)
+        if p.take(text, '\n', LINE) || (p.at > start && p.at == text.len()) { return .Some(.Blank(p.span(start))) }
+        p.at = start
+        return .None
+    }
+    if last is .Some(c) { comments.push(c) }
+    let divider = p.divider(text)
+    if divider is .None && !p.line_end(text) {
+        p.at = start
+        return .None
+    }
+    .Some(.Block(CommentBlock { comments, divider, span: p.span(start) }))
+}
+
+/// An item without the comments before it.
+priv fn Parser.item(mut p: Parser, text: str) -> Option<(str, Option<Value>, Option<Comment>)> {
+    let start = p.at
+    p.blank(text)
+    if text[p.at..].starts_with("export ") {
+        p.at += 7
+    } else {
+        p.miss("\"export \"")
+        p.at = start
+    }
+    p.blank(text)
+    let from = p.at
+    if p.at == text.len() || !starts_key(text.byte(p.at)) {
+        p.miss(STARTS_KEY)
+        return .None
+    }
+    while p.at < text.len() && in_key(text.byte(p.at)) { p.at += 1 }
+    p.miss(IN_KEY)
+    let to = p.at
+    p.blank(text)
+    if !p.take(text, '=', EQUALS) { return .None }
+    p.blank(text)
+    let value = p.item_value(text)
+    p.blank(text)
+    let comment = p.comment(text)
+    if !p.line_end(text) { return .None }
+    .Some((text[from..to].clone(), value, comment))
+}
+
+priv fn Parser.item_value(mut p: Parser, text: str) -> Option<Value> {
+    if p.call(text, false) is .Some(c) { return .Some(.Call(c)) }
+    if p.literal(text, false) is .Some(v) { return .Some(v) }
+    if p.many_lines(text) is .Some(s) { return .Some(.Static(s)) }
+    if p.quoted(text) is .Some(s) { return .Some(.Static(s)) }
+    let start = p.at
+    p.blank(text)
+    if !p.at_quote(text) {
+        let from = p.at
+        while p.at < text.len() && text.byte(p.at) != '#' && text.byte(p.at) != '\n' { p.at += 1 }
+        p.miss("[^#\\n]")
+        if p.at > from { return .Some(p.plain(text, start)) }
+    }
+    p.at = start
+    .None
+}
+
+@inline
+priv fn Parser.at_quote(p: Parser, text: str) -> bool { p.is_at(text, '"') || p.is_at(text, '\'') || p.is_at(text, '`') }
+
+/// The text since `start`, as a value without quotes.
+priv fn Parser.plain(p: Parser, text: str, start: u64) -> Value {
+    .Static(Static.new(text[start..p.at].clone(), .None, false, false, p.span(start)))
+}
+
+priv fn Parser.comment(mut p: Parser, text: str) -> Option<Comment> {
+    if p.decorators(text) is .Some(d) { return .Some(.Decorators(d)) }
+    let start = p.at
+    let noting = p.noting
+    p.noting = false
+    let divided = p.divider(text) is .Some(_)
+    p.noting = noting
+    p.at = start
+    if divided || !p.take(text, '#', HASH) { return .None }
+    let from = p.at
+    p.blank(text)
+    let to = p.at
+    if !p.is_at(text, '@') { p.rest(text) }
+    .Some(.Text(TextComment { contents: text[to..p.at].clone(), space: text[from..to].clone(), span: p.span(start) }))
+}
+
+priv fn Parser.divider(mut p: Parser, text: str) -> Option<Divider> {
+    let start = p.at
+    if !p.take(text, '#', HASH) { return .None }
+    let from = p.at
+    p.blank(text)
+    let to = p.at
+    while p.at < text.len() && (text.byte(p.at) == '-' || text.byte(p.at) == '=' || text.byte(p.at) == '*' || text.byte(p.at) == '#') { p.at += 1 }
+    p.miss("[\\-=*#]")
+    if p.at - to < 3 {
+        p.at = start
+        return .None
+    }
+    p.rest(text)
+    let end = p.at
+    p.line_end(text)
+    .Some(Divider { contents: text[to..end].clone(), space: text[from..to].clone(), span: p.span(start) })
+}
+
+/// A comment that starts with a decorator.
+priv fn Parser.decorators(mut p: Parser, text: str) -> Option<DecoratorComment> {
+    let start = p.at
+    if !p.take(text, '#', HASH) { return .None }
+    let from = p.at
+    p.blank(text)
+    let to = p.at
+    let .Some(first) = p.decorator(text) else {
+        p.at = start
+        return .None
+    }
+    let decorators: Vec<Decorator> = [first]
+    let back = p.at
+    while true {
+        back = p.at
+        p.blank(text)
+        if p.at == back { break }
+        if p.decorator(text) is .Some(d) {
+            decorators.push(d)
+        } else if p.words(text) is .Some(words) {
+            decorators[decorators.len() - 1].stray = .Some(words)
+        } else {
+            break
+        }
+    }
+    p.at = back
+    p.blank(text)
+    let hash = p.at
+    let after: Option<str> = .None
+    if p.take(text, '#', HASH) {
+        p.rest(text)
+        after = .Some(text[hash..p.at].clone())
+    }
+    p.blank(text)
+    .Some(DecoratorComment { decorators, space: text[from..to].clone(), after, span: p.span(start) })
+}
+
+/// Text between decorators, with one space between the words.
+priv fn Parser.words(mut p: Parser, text: str) -> Option<str> {
+    let out = ""
+    let back = p.at
+    while true {
+        let from = p.at
+        if p.at < text.len() {
+            let b = text.byte(p.at)
+            if b != ' ' && b != '\t' && b != '@' && b != '#' && b != '\n' {
+                while p.at < text.len() && text.byte(p.at) != ' ' && text.byte(p.at) != '\t' && text.byte(p.at) != '@' && text.byte(p.at) != '\n' { p.at += 1 }
+                p.miss("[^ \\t@\\n]")
+            }
+        }
+        if p.at == from {
+            p.miss("[^ \\t@#\\n]")
+            p.at = back
+            break
+        }
+        if !out.is_empty() { out.push(" ") }
+        out.push(text[from..p.at])
+        back = p.at
+        p.blank(text)
+        if p.at == back { break }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn Parser.decorator(mut p: Parser, text: str) -> Option<Decorator> {
+    let start = p.at
+    if !p.take(text, '@', AT) { return .None }
+    if p.at == text.len() || !is_letter(text.byte(p.at)) {
+        p.miss(LETTER)
+        p.at = start
+        return .None
+    }
+    while p.at < text.len() {
+        let b = text.byte(p.at)
+        if b == ' ' || b == '\t' || b == '\n' || b == '=' || b == '(' || b == ')' || b == '#' || b == '@' { break }
+        p.at += 1
+    }
+    p.miss("[^ \\t\\n=()#@]")
+    let name = text[start + 1..p.at].clone()
+    if p.list(text, true, '(') is .Some(args) { return .Some(Decorator.new(name, .Some(.Args(args)), true, p.span(start))) }
+    let back = p.at
+    let value: Option<Value> = .None
+    if p.take(text, '=', EQUALS) {
+        value = p.decorator_value(text)
+        if value is .None { p.at = back }
+    }
+    .Some(Decorator.new(name, value, false, p.span(start)))
+}
+
+priv fn Parser.decorator_value(mut p: Parser, text: str) -> Option<Value> {
+    if p.literal(text, true) is .Some(v) { return .Some(v) }
+    if p.call(text, true) is .Some(c) { return .Some(.Call(c)) }
+    if p.quoted(text) is .Some(s) { return .Some(.Static(s)) }
+    if p.at_quote(text) { return .None }
+    let start = p.at
+    while p.at < text.len() && text.byte(p.at) != '#' && text.byte(p.at) != ' ' && text.byte(p.at) != '\n' { p.at += 1 }
+    p.miss("[^# \\n]")
+    if p.at == start { .None } else { .Some(p.plain(text, start)) }
+}
+
+/// The name of a function or an argument.
+priv fn Parser.name(mut p: Parser, text: str) -> bool {
+    if p.at == text.len() || !is_letter(text.byte(p.at)) {
+        p.miss(LETTER)
+        return false
+    }
+    while p.at < text.len() && in_name(text.byte(p.at)) { p.at += 1 }
+    p.miss(IN_NAME)
+    true
+}
+
+priv fn Parser.call(mut p: Parser, text: str, commented: bool) -> Option<Call> {
+    let start = p.at
+    if !p.name(text) { return .None }
+    let name = p.at
+    if p.list(text, commented, '(') is .Some(args) {
+        return .Some(Call { name: text[start..name].clone(), args, span: p.span(start) })
+    }
+    p.at = start
+    .None
+}
+
+/// An object or an array.
+priv fn Parser.literal(mut p: Parser, text: str, commented: bool) -> Option<Value> {
+    if p.list(text, commented, '{') is .Some(l) { return .Some(.Object(l)) }
+    if p.list(text, commented, '[') is .Some(l) { return .Some(.Array(l)) }
+    .None
+}
+
+/// Space and comments between values. In a comment, every new line needs its own `#`.
+priv fn Parser.gap(mut p: Parser, text: str, commented: bool) {
+    while true {
+        while p.at < text.len() && (text.byte(p.at) == ' ' || text.byte(p.at) == '\t' || (!commented && text.byte(p.at) == '\n')) { p.at += 1 }
+        p.miss(if commented { BLANK } else { SPACE })
+        let back = p.at
+        if !commented {
+            if !p.take(text, '#', HASH) { return }
+            p.rest(text)
+            continue
+        }
+        if p.take(text, '#', HASH) {
+            // This is a value such as `#tag`.
+            if p.at < text.len() && (is_letter(text.byte(p.at)) || is_digit(text.byte(p.at))) { p.at = back } else { p.rest(text) }
+        }
+        if !p.take(text, '\n', LINE) {
+            p.at = back
+            return
+        }
+        p.blank(text)
+        if !p.take(text, '#', HASH) {
+            p.at = back
+            return
+        }
+    }
+}
+
+/// Values in brackets: arguments for `(`, an object for `{` and an array for `[`.
+priv fn Parser.list(mut p: Parser, text: str, commented: bool, open: u8) -> Option<List> {
+    let start = p.at
+    let (name, close, end): (str, u8, str) = match open {
+        '(' => ("\"(\"", ')', "\")\""),
+        '{' => ("\"{\"", '}', CLOSE),
+        _ => ("\"[\"", ']', "\"]\""),
+    }
+    if !p.take(text, open, name) { return .None }
+    if p.depth == DEEPEST {
+        p.too_deep = true
+        p.at = start
+        return .None
+    }
+    p.depth += 1
+    p.gap(text, commented)
+    let values: Vec<Entry> = []
+    let back = p.at
+    while p.entry(text, commented, open) is .Some(e) {
+        values.push(e)
+        back = p.at
+        p.gap(text, commented)
+        if !p.take(text, ',', COMMA) { break }
+        p.gap(text, commented)
+    }
+    p.at = back
+    p.gap(text, commented)
+    if !p.take(text, ',', COMMA) { p.at = back }
+    p.gap(text, commented)
+    p.depth -= 1
+    if p.take(text, close, end) { return .Some(List { values, span: p.span(start) }) }
+    p.at = start
+    .None
+}
+
+priv fn Parser.entry(mut p: Parser, text: str, commented: bool, open: u8) -> Option<Entry> {
+    if open == '[' { return .Some(Entry { key: .None, value: p.element(text, commented, false)? }) }
+    let start = p.at
+    if p.name(text) {
+        let name = p.at
+        if open == '{' { p.blank(text) }
+        if p.take(text, '=', EQUALS) {
+            if open == '{' { p.blank(text) }
+            if p.element(text, commented, open == '(') is .Some(value) { return .Some(Entry { key: .Some(text[start..name].clone()), value }) }
+        }
+        p.at = start
+    }
+    if open == '{' { return .None }
+    .Some(Entry { key: .None, value: p.element(text, commented, true)? })
+}
+
+/// A value in brackets. As an argument it can have `}` and `]`.
+priv fn Parser.element(mut p: Parser, text: str, commented: bool, argument: bool) -> Option<Value> {
+    if p.literal(text, commented) is .Some(v) { return .Some(v) }
+    if p.call(text, commented) is .Some(c) { return .Some(.Call(c)) }
+    if p.quoted(text) is .Some(s) { return .Some(.Static(s)) }
+    let start = p.at
+    while p.at < text.len() {
+        let b = text.byte(p.at)
+        if b == ' ' || b == '\n' || b == ',' || b == ')' { break }
+        if !argument {
+            if b == '}' || b == ']' { break }
+            if b == '$' && p.reference(text) { continue }
+        }
+        p.at += 1
+    }
+    if argument {
+        p.miss("[^ \\n,)]")
+    } else {
+        p.miss(DOLLAR)
+        p.miss("[^ \\n,)}\\]]")
+    }
+    if p.at == start { .None } else { .Some(p.plain(text, start)) }
+}
+
+/// Skip `${...}`, which counts as one piece.
+priv fn Parser.reference(mut p: Parser, text: str) -> bool {
+    let start = p.at
+    if p.at + 1 == text.len() || text.byte(p.at + 1) != '{' { return false }
+    p.at += 2
+    while p.at < text.len() && text.byte(p.at) != '}' && text.byte(p.at) != '\n' { p.at += 1 }
+    p.miss("[^}\\n]")
+    if p.take(text, '}', CLOSE) { return true }
+    p.at = start
+    false
+}
+
+/// A text in quotes on one line.
+priv fn Parser.quoted(mut p: Parser, text: str) -> Option<Static> {
+    if p.string(text, .Double, false) is .Some(s) { return .Some(s) }
+    if p.string(text, .Single, false) is .Some(s) { return .Some(s) }
+    p.string(text, .Backtick, false)
+}
+
+/// A text in quotes on at least two lines.
+priv fn Parser.many_lines(mut p: Parser, text: str) -> Option<Static> {
+    if p.string(text, .Single, true) is .Some(s) { return .Some(s) }
+    if p.string(text, .Double, true) is .Some(s) { return .Some(s) }
+    if p.triple(text, .TripleDouble) is .Some(s) { return .Some(s) }
+    p.triple(text, .TripleBacktick)
+}
+
+priv fn Parser.string(mut p: Parser, text: str, quote: Quote, many: bool) -> Option<Static> {
+    let (mark, name, escaped, inside): (u8, str, str, str) = match quote {
+        .Double => ('"', "[\"]", "\"\\\\\\\"\"", "[^\"\\n]"),
+        .Single => ('\'', "[']", "\"\\\\'\"", "[^'\\n]"),
+        _ => ('`', "[`]", "\"\\\\`\"", "[^`\\n]"),
+    }
+    let start = p.at
+    if !p.take(text, mark, name) { return .None }
+    let lines: u64 = 0
+    while p.at < text.len() {
+        let b = text.byte(p.at)
+        if b == mark { break }
+        if b == '\n' {
+            if !many { break }
+            lines += 1
+        }
+        p.at += if b == '\\' && p.at + 1 < text.len() && text.byte(p.at + 1) == mark { 2 } else { 1 }
+    }
+    p.miss(escaped)
+    p.miss(inside)
+    if many { p.miss(LINE) }
+    if (lines > 0 || !many) && p.take(text, mark, name) {
+        return .Some(Static.new(text[start..p.at].clone(), quote, false, many, p.span(start)))
+    }
+    p.at = start
+    .None
+}
+
+priv fn Parser.triple(mut p: Parser, text: str, quote: Quote) -> Option<Static> {
+    let mark = quote.text()
+    let (name, escaped) = if quote == .TripleDouble { ("\"\\\"\\\"\\\"\"", "\"\\\\\\\"\\\"\\\"\"") } else { ("\"```\"", "\"\\\\```\"") }
+    let start = p.at
+    if !text[p.at..].starts_with(mark) {
+        p.miss(name)
+        return .None
+    }
+    p.at += 3
+    let lines: u64 = 0
+    let closed = false
+    while p.at < text.len() {
+        let b = text.byte(p.at)
+        if b == '\n' { lines += 1 }
+        if b == '\\' && text[p.at + 1..].starts_with(mark) {
+            p.at += 4
+            continue
+        }
+        if b == mark.byte(0) && text[p.at..].starts_with(mark) {
+            closed = true
+            break
+        }
+        p.at += 1
+    }
+    p.miss(escaped)
+    p.miss(LINE)
+    if !closed {
+        p.miss(REST)
+        if lines > 0 { p.miss(name) }
+    } else if lines > 0 {
+        p.at += 3
+        return .Some(Static.new(text[start..p.at].clone(), quote, false, true, p.span(start)))
+    }
+    p.at = start
+    .None
+}

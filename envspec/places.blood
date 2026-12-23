@@ -1,0 +1,176 @@
+/// Places in the text that was given, counted like JavaScript does, and the message for a mistake.
+namespace envspec
+
+/// A place in the text that was given. `offset` counts from zero, `line` and `column` from one, and
+/// characters beyond U+FFFF count as two.
+@derive(Copy, Eq)
+pub struct Place {
+    pub offset: u64
+    pub line: u64
+    pub column: u64
+}
+
+fn Place.start() -> Place { Place { offset: 0, line: 1, column: 1 } }
+
+pub struct SyntaxError {
+    pub message: str
+    /// Everything that could have been there, sorted.
+    pub expected: Vec<str>
+    /// The character that is there. Nothing at the end of the text.
+    pub found: Option<str>
+    pub start: Place
+    pub end: Place
+    /// Where it is, in bytes. Every `\r\n` counts as one.
+    at: u64
+}
+
+/// Read a file. Lines can end with `\n` or `\r\n`.
+pub fn parse(source: str) -> File fails { SyntaxError } {
+    let breaks: Vec<u32> = []
+    if !source.contains("\r\n") {
+        return File { contents: read_nodes(source)?, text: source.clone(), breaks }
+    }
+    let text = std.text.with_capacity(source.len())
+    let from: u64 = 0
+    while true {
+        let .Ok(at) = (try source.find_from("\r\n", from)) else { break }
+        text.push(source[from..at])
+        breaks.push(text.len().to_u32())
+        text.push("\n")
+        from = at + 2
+    }
+    text.push(source[from..])
+    let made = try read_nodes(text)
+    match made {
+        .Ok(contents) => File { contents, text, breaks },
+        .Err(e) => {
+            // The end can be after the line break, which has one more character than was counted.
+            let last = if e.end.line > e.start.line { e.at + 1 } else { e.at }
+            e.start.offset += breaks_before(breaks, e.at)
+            e.end.offset += breaks_before(breaks, last)
+            fail e
+        },
+    }
+}
+
+fn breaks_before(breaks: Vec<u32>, at: u64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, breaks.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if breaks[mid].to_u64() < at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// How many units these bytes take in JavaScript.
+fn units(text: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in text { if (b & 0xc0) != 0x80 { n += if b >= 0xf0 { 2 } else { 1 } } }
+    n
+}
+
+/// Finds places. Make one and use it for all of them.
+pub struct Places {
+    /// Where every line starts, in bytes and in units.
+    lines: Vec<(u32, u32)>
+}
+
+pub fn File.places(f: File) -> Places { Places.new(f.text) }
+
+fn Places.new(text: str) -> Places {
+    let lines: Vec<(u32, u32)> = [(0, 0)]
+    let (from, count): (u64, u64) = (0, 0)
+    while true {
+        let at = std.bytes.find_byte(text, from, text.len(), '\n')
+        if at == text.len() { return Places { lines } }
+        count += units(text[from..at + 1])
+        from = at + 1
+        lines.push((from.to_u32(), count.to_u32()))
+    }
+    Places { lines }
+}
+
+/// The place of a byte in `File.text`.
+pub fn File.place(f: File, places: Places, at: u32) -> Place {
+    let p = places.find(f.text, at.to_u64())
+    p.offset += breaks_before(f.breaks, at.to_u64())
+    p
+}
+
+fn Places.find(p: Places, text: str, at: u64) -> Place {
+    let (lo, hi): (u64, u64) = (0, p.lines.len())
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if p.lines[mid].0.to_u64() <= at { lo = mid } else { hi = mid }
+    }
+    let (from, count) = p.lines[lo]
+    let extra = units(text[from.to_u64()..at])
+    Place { offset: count.to_u64() + extra, line: lo + 1, column: extra + 1 }
+}
+
+fn syntax_error(text: str, at: u64, wanted: Vec<str>) -> SyntaxError {
+    let start = Places.new(text).find(text, at)
+    let expected = wanted.clone()
+    expected.sort_by { (a: str, b: str) -> std.Ordering => a.cmp(b) }
+    let message = "Expected "
+    let n = expected.len()
+    for i in 0..n {
+        if i > 0 { message.push(if i + 1 < n { ", " } else if n == 2 { " or " } else { ", or " }) }
+        message.push(expected[i])
+    }
+    message.push(" but ")
+    let end = start
+    let found: Option<str> = .None
+    if at == text.len() {
+        message.push("end of input")
+    } else {
+        let to = at + 1
+        while to < text.len() && (text.byte(to) & 0xc0) == 0x80 { to += 1 }
+        let c = text[at..to].clone()
+        message.push("\"${escaped(c)}\"")
+        end.offset += 1
+        if c == "\n" {
+            end.line += 1
+            end.column = 1
+        } else {
+            end.column += 1
+        }
+        found = .Some(c)
+    }
+    message.push(" found.")
+    SyntaxError { message, expected, found, start, end, at }
+}
+
+priv const UPPER: str = "0123456789ABCDEF"
+
+/// A character the way that the message shows it.
+priv fn escaped(c: str) -> str {
+    let b = c.byte(0)
+    match b {
+        '\\' => return "\\\\",
+        '"' => return "\\\"",
+        0 => return "\\0",
+        '\t' => return "\\t",
+        '\n' => return "\\n",
+        '\r' => return "\\r",
+        _ => {},
+    }
+    if c.len() == 1 {
+        if b >= 32 && b != 127 { return c.clone() }
+        return "\\x${hex(b.to_u32(), 2, UPPER)}"
+    }
+    let code: u64 = 0
+    for i in 0..c.len() {
+        let x = c.byte(i).to_u64()
+        code = if i > 0 { (code << 6) | (x & 0x3f) } else if c.len() == 2 { x & 0x1f } else if c.len() == 3 { x & 0x0f } else { x & 0x07 }
+    }
+    if code < 0xa0 { return "\\x${hex(code.to_u32(), 2, UPPER)}" }
+    if is_hidden(c) { return "\\u{${hex(code.to_u32(), 0, UPPER)}}" }
+    c.clone()
+}
+
+/// Whether this character can't be seen on its own.
+priv fn is_hidden(c: str) -> bool {
+    let .Ok(m) = (try regex.Matcher.compile("[\\p{C}\\p{Mn}\\p{Mc}]", regex.CompileOptions {})) else { return false }
+    regex.is_match(m, c)
+}

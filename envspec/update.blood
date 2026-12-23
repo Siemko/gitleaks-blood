@@ -1,0 +1,145 @@
+/// Changes files.
+namespace envspec
+
+pub struct UpdateError { pub message: str }
+
+pub enum Position { Start, AfterHeader, Items, End }
+
+/// How to write a decorator, as `@name(value)` or with `=true` when that is its value.
+pub struct Style {
+    pub bare_call: bool = false
+    pub explicit_true: bool = false
+}
+
+/// Add comments at the start when there are none before the first item.
+pub fn File.ensure_header(mut f: File, contents: str) {
+    if !f.header_places().is_empty() { return }
+    let lines = if contents.is_empty() { "This env file uses @env-spec - see https://varlock.dev/env-spec for more info\n" } else { contents }
+    let comments: Vec<Comment> = [.Text(TextComment { contents: line.clone(), space: " ", span: .None }) for line in lines.split("\n")]
+    let divider = Divider { contents: "----------", space: " ", span: .None }
+    put(mut f.contents, 0, [.Block(CommentBlock { comments, divider: .Some(divider), span: .None }), .Blank(.None)])
+}
+
+priv fn put(mut list: Vec<Node>, at: u64, more: Vec<Node>) {
+    let out: Vec<Node> = []
+    for i in 0..at { out.push(list[i].clone()) }
+    for n in more { out.push(n.clone()) }
+    for i in at..list.len() { out.push(list[i].clone()) }
+    list = out
+}
+
+priv fn make_decorator(name: str, value: str, style: Style) -> Decorator fails { SyntaxError, UpdateError } {
+    let text = "@$name"
+    if style.bare_call { text.push("($value)") } else if value != "true" || style.explicit_true { text.push("=$value") }
+    let made = parse("# $text\n# ---")?
+    if made.decorator(name) is .Some(d) { return d }
+    fail UpdateError { message: "Creating new decorator failed" }
+}
+
+/// Give the last decorator with this name another value. False when there is none.
+priv fn replace_value(mut comments: Vec<Comment>, name: str, value: Option<Value>) -> bool {
+    for i in 0..comments.len() {
+        let at = comments.len() - 1 - i
+        let .Decorators(d) = comments[at] else { continue }
+        for j in 0..d.decorators.len() {
+            let k = d.decorators.len() - 1 - j
+            if d.decorators[k].name != name { continue }
+            let changed = d.clone()
+            // Like in the original, `value()` still gives the old one.
+            if changed.decorators[k].expanded is .None { changed.decorators[k].expanded = changed.decorators[k].written.clone() }
+            changed.decorators[k].written = value.clone()
+            comments[at] = .Decorators(changed)
+            return true
+        }
+    }
+    false
+}
+
+/// Add a decorator to the last comment when that has decorators and is short, otherwise below it.
+priv fn add_decorator(mut comments: Vec<Comment>, move d: Decorator, note: str) {
+    let n = comments.len()
+    if n > 0 && comments[n - 1] is .Decorators(last) {
+        let text = ""
+        comments[n - 1].push_text(mut text)
+        if units(text) < 40 {
+            let changed = last.clone()
+            changed.decorators.push(d)
+            comments[n - 1] = .Decorators(changed)
+            return
+        }
+    }
+    let after: Option<str> = if note.is_empty() { .None } else { .Some("# $note") }
+    comments.push(.Decorators(DecoratorComment { decorators: [d], space: " ", after, span: .None }))
+}
+
+/// Set a decorator for the whole file. A new line of its own gets `note` as a comment.
+pub fn File.set_root_decorator(mut f: File, name: str, value: str, style: Style, note: str) fails { SyntaxError, UpdateError } {
+    f.ensure_header("")
+    let d = make_decorator(name, value, style)?
+    let places = f.header_places()
+    for i in 0..places.len() {
+        let at = places[places.len() - 1 - i]
+        let .Block(b) = f.contents[at] else { continue }
+        let changed = b.clone()
+        if replace_value(mut changed.comments, name, d.written) {
+            f.contents[at] = .Block(changed)
+            return
+        }
+    }
+    let at = places[places.len() - 1]
+    let .Block(b) = f.contents[at] else { return }
+    let changed = b.clone()
+    add_decorator(mut changed.comments, d, note)
+    f.contents[at] = .Block(changed)
+}
+
+priv fn File.find_item(f: File, key: str) -> Option<u64> {
+    for i in 0..f.contents.len() { if f.contents[i] is .Item(item) && item.key == key { return .Some(i) } }
+    .None
+}
+
+/// Set a decorator for an item. An item that isn't there yet comes at the end.
+pub fn File.set_item_decorator(mut f: File, key: str, name: str, value: str, style: Style) fails { SyntaxError, UpdateError } {
+    if f.find_item(key) is .None { f.contents.push(.Item(ConfigItem.new(key.clone(), .None, [], .None, .None))) }
+    let d = make_decorator(name, value, style)?
+    let .Some(at) = f.find_item(key) else { return }
+    let .Item(item) = f.contents[at] else { return }
+    let changed = item.clone()
+    let last: Vec<Comment> = []
+    if changed.after is .Some(c) { last.push(c.clone()) }
+    if replace_value(mut last, name, d.written) {
+        changed.after = .Some(last[0].clone())
+    } else if !replace_value(mut changed.before, name, d.written) {
+        add_decorator(mut changed.before, d, "")
+    }
+    f.contents[at] = .Item(changed)
+}
+
+/// Put everything from another text in this file.
+pub fn File.insert(mut f: File, content: str, position: Position) fails { SyntaxError } {
+    let more = parse(content)?
+    let places = f.header_places()
+    let after_header: Option<u64> = if places.is_empty() { .None } else { .Some(places[places.len() - 1] + 1) }
+    let at = match position {
+        .Start => 0,
+        .AfterHeader => after_header ?? 0,
+        .End => f.contents.len(),
+        .Items => {
+            let first: Option<u64> = .None
+            for i in 0..f.contents.len() {
+                if f.contents[i] is .Item(_) {
+                    first = .Some(i)
+                    break
+                }
+            }
+            first ?? after_header ?? f.contents.len()
+        },
+    }
+    put(mut f.contents, at, more.contents)
+}
+
+pub fn File.delete_item(mut f: File, key: str) {
+    if f.find_item(key) is .Some(at) {
+        let _gone = try f.contents.remove(at)
+    }
+}

@@ -1,0 +1,10 @@
+/// `envspec`: reads and changes `.env` files with schema comments, exactly like varlock's
+/// `@env-spec/parser`.
+Package {
+    name: "envspec"
+    version: "0.6.4"
+    caps: [.Process]
+    deps: [
+        Dep { name: "regex", source: .Blood }
+    ]
+}

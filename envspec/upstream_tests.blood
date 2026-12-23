@@ -1,0 +1,1866 @@
+/// The tests of the original, made by `compare/envspec/tests.ts`. Don't change this by hand.
+namespace envspec
+
+test "values: strings and quotes, VAL= -> undefined [undefined]" {
+    provide { std.sys.Host } {
+        reads("VAL=", "1 0 0\nVAL - undefined \"\" -\nsame")
+    }
+}
+
+test "values: strings and quotes, VAL=undefined -> undefined [undefined]" {
+    provide { std.sys.Host } {
+        reads("VAL=undefined", "1 0 0\nVAL undefined undefined \"\" 4 13\nsame")
+    }
+}
+
+test "values: strings and quotes, VAL=\"\" -> \"\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"\"", "1 0 0\nVAL \"\" \"\" \"\" 4 6\nsame")
+    }
+}
+
+test "values: strings and quotes, VAL=unquoted -> \"unquoted\"" {
+    provide { std.sys.Host } {
+        reads("VAL=unquoted", "1 0 0\nVAL \"unquoted\" \"unquoted\" \"\" 4 12\nsame")
+    }
+}
+
+test "values: strings and quotes, VAL=inner\"'`quotes -> \"inner\\\"'`quotes\"" {
+    provide { std.sys.Host } {
+        reads("VAL=inner\"'`quotes", "1 0 0\nVAL \"inner\\\"'`quotes\" \"inner\\\"'`quotes\" \"\" 4 18\nsame")
+    }
+}
+
+test "values: strings and quotes, VAL='squote' -> \"squote\"" {
+    provide { std.sys.Host } {
+        reads("VAL='squote'", "1 0 0\nVAL \"squote\" \"squote\" \"\" 4 12\nsame")
+    }
+}
+
+test "values: strings and quotes, VAL=\"dquote\" -> \"dquote\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"dquote\"", "1 0 0\nVAL \"dquote\" \"dquote\" \"\" 4 12\nsame")
+    }
+}
+
+test "values: strings and quotes, VAL=`backtick` -> \"backtick\"" {
+    provide { std.sys.Host } {
+        reads("VAL=`backtick`", "1 0 0\nVAL \"backtick\" \"backtick\" \"\" 4 14\nsame")
+    }
+}
+
+test "values: strings and quotes, VAL=\"this has spaces\" -> \"this has spaces\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"this has spaces\"", "1 0 0\nVAL \"this has spaces\" \"this has spaces\" \"\" 4 21\nsame")
+    }
+}
+
+test "values: strings and quotes, VAL=\"mixed`quote\" -> \"mixed`quote\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"mixed`quote\"", "1 0 0\nVAL \"mixed`quote\" \"mixed`quote\" \"\" 4 17\nsame")
+    }
+}
+
+test "values: strings and quotes, VAL=\"escaped\\\"quote\" -> \"escaped\\\"quote\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"escaped\\\"quote\"", "1 0 0\nVAL \"escaped\\\"quote\" \"escaped\\\"quote\" \"\" 4 20\nsame")
+    }
+}
+
+test "values: strings and quotes, VAL=unquoted spaces -> \"unquoted spaces\"" {
+    provide { std.sys.Host } {
+        reads("VAL=unquoted spaces", "1 0 0\nVAL \"unquoted spaces\" \"unquoted spaces\" \"\" 4 19\nsame")
+    }
+}
+
+test "values: strings and quotes, VAL=  extra-spaces   -> \"extra-spaces\"" {
+    provide { std.sys.Host } {
+        reads("VAL=  extra-spaces  ", "1 0 0\nVAL \"extra-spaces\" \"extra-spaces\" \"\" 6 20")
+    }
+}
+
+test "values: strings and quotes, VAL='not'escaped' -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("VAL='not'escaped'", "9 10 Expected \"#\", \"\\n\", or [ \\t] but \"e\" found.")
+    }
+}
+
+test "values: strings and quotes, VAL=\"not ok -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("VAL=\"not ok", "11 11 Expected \"\\\\\\\"\", \"\\n\", [\"], or [^\"\\n] but end of input found.")
+    }
+}
+
+test "values: strings and quotes, VAL= \"not ok -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("VAL= \"not ok", "12 12 Expected \"\\\\\\\"\", \"\\n\", [\"], or [^\"\\n] but end of input found.")
+    }
+}
+
+test "values: multi-line strings, VAL=\"this↩has↩multiple↩lines\" -> \"this↩has↩multiple↩lines\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"this\nhas\nmultiple\nlines\"", "1 0 0\nVAL \"this\\nhas\\nmultiple\\nlines\" \"this\\nhas\\nmultiple\\nlines\" \"\" 4 29\nsame")
+    }
+}
+
+test "values: multi-line strings, VAL=\"with\\\"escaped↩quotes\" -> \"with\\\"escaped↩quotes\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"with\\\"escaped\nquotes\"", "1 0 0\nVAL \"with\\\"escaped\\nquotes\" \"with\\\"escaped\\nquotes\" \"\" 4 26\nsame")
+    }
+}
+
+test "values: multi-line strings, VAL=\"with #comments↩inside\" # and after -> \"with #comments↩inside\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"with #comments\ninside\" # and after", "1 0 0\nVAL \"with #comments\\ninside\" \"with #comments\\ninside\" \"\" 4 27\nsame")
+    }
+}
+
+test "values: multi-line strings, VAL=\"\"\"triple quotes↩also work\"\"\" -> \"triple quotes↩also work\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"\"\"triple quotes\nalso work\"\"\"", "1 0 0\nVAL \"triple quotes\\nalso work\" \"triple quotes\\nalso work\" \"\" 4 33\nsame")
+    }
+}
+
+test "values: multi-line strings, VAL=\"\"\"↩  hello↩\"\"\" -> \"↩  hello↩\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"\"\"\n  hello\n\"\"\"", "1 0 0\nVAL \"\\n  hello\\n\" \"\\n  hello\\n\" \"\" 4 19\nsame")
+    }
+}
+
+test "values: multi-line strings, VAL=```triple backticks↩also work``` -> \"triple backticks↩also work\"" {
+    provide { std.sys.Host } {
+        reads("VAL=```triple backticks\nalso work```", "1 0 0\nVAL \"triple backticks\\nalso work\" \"triple backticks\\nalso work\" \"\" 4 36\nsame")
+    }
+}
+
+test "values: multi-line strings, VAL=```check `internal` quotes \\```↩are ok``` -> \"check `internal` quotes ```↩are ok\"" {
+    provide { std.sys.Host } {
+        reads("VAL=```check `internal` quotes \\```\nare ok```", "1 0 0\nVAL \"check `internal` quotes ```\\nare ok\" \"check `internal` quotes ```\\nare ok\" \"\" 4 45\nsame")
+    }
+}
+
+test "values: multi-line strings, VAL=\"\"\"triple quotes on one line are not ok\"\"\" -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("VAL=\"\"\"triple quotes on one line are not ok\"\"\"", "43 44 Expected \"\\\\\\\"\\\"\\\"\" or \"\\n\" but \"\\\"\" found.")
+    }
+}
+
+test "values: multi-line strings, VAL=\"\"\"no end -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("VAL=\"\"\"no end", "13 13 Expected \"\\\\\\\"\\\"\\\"\", \"\\n\", or [^\\n] but end of input found.")
+    }
+}
+
+test "values: multi-line strings, VAL=\"\"\"no end↩again -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("VAL=\"\"\"no end\nagain", "19 19 Expected \"\\\"\\\"\\\"\", \"\\\\\\\"\\\"\\\"\", \"\\n\", or [^\\n] but end of input found.")
+    }
+}
+
+test "values: boolean handling, VAL=true -> true [boolean]" {
+    provide { std.sys.Host } {
+        reads("VAL=true", "1 0 0\nVAL true true \"\" 4 8\nsame")
+    }
+}
+
+test "values: boolean handling, VAL=false -> false [boolean]" {
+    provide { std.sys.Host } {
+        reads("VAL=false", "1 0 0\nVAL false false \"\" 4 9\nsame")
+    }
+}
+
+test "values: boolean handling, VAL=\"true\" -> \"true\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"true\"", "1 0 0\nVAL \"true\" \"true\" \"\" 4 10\nsame")
+    }
+}
+
+test "values: boolean handling, VAL=\"false\" -> \"false\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"false\"", "1 0 0\nVAL \"false\" \"false\" \"\" 4 11\nsame")
+    }
+}
+
+test "values: number handling, VAL=0 -> 0 [number]" {
+    provide { std.sys.Host } {
+        reads("VAL=0", "1 0 0\nVAL 0 0 \"\" 4 5\nsame")
+    }
+}
+
+test "values: number handling, VAL=123 -> 123 [number]" {
+    provide { std.sys.Host } {
+        reads("VAL=123", "1 0 0\nVAL 123 123 \"\" 4 7\nsame")
+    }
+}
+
+test "values: number handling, VAL=-123 -> -123 [number]" {
+    provide { std.sys.Host } {
+        reads("VAL=-123", "1 0 0\nVAL -123 -123 \"\" 4 8\nsame")
+    }
+}
+
+test "values: number handling, VAL=123.456 -> 123.456 [number]" {
+    provide { std.sys.Host } {
+        reads("VAL=123.456", "1 0 0\nVAL 123.456 123.456 \"\" 4 11\nsame")
+    }
+}
+
+test "values: number handling, VAL=-123.456 -> -123.456 [number]" {
+    provide { std.sys.Host } {
+        reads("VAL=-123.456", "1 0 0\nVAL -123.456 -123.456 \"\" 4 12\nsame")
+    }
+}
+
+test "values: number handling, VAL=0.0123 -> 0.0123 [number]" {
+    provide { std.sys.Host } {
+        reads("VAL=0.0123", "1 0 0\nVAL 0.0123 0.0123 \"\" 4 10\nsame")
+    }
+}
+
+test "values: number handling, VAL=.0 -> \".0\"" {
+    provide { std.sys.Host } {
+        reads("VAL=.0", "1 0 0\nVAL \".0\" \".0\" \"\" 4 6\nsame")
+    }
+}
+
+test "values: number handling, VAL=.01230 -> \".01230\"" {
+    provide { std.sys.Host } {
+        reads("VAL=.01230", "1 0 0\nVAL \".01230\" \".01230\" \"\" 4 10\nsame")
+    }
+}
+
+test "values: number handling, VAL=1.230 -> \"1.230\"" {
+    provide { std.sys.Host } {
+        reads("VAL=1.230", "1 0 0\nVAL \"1.230\" \"1.230\" \"\" 4 9\nsame")
+    }
+}
+
+test "values: number handling, VAL=123.456.789 -> \"123.456.789\"" {
+    provide { std.sys.Host } {
+        reads("VAL=123.456.789", "1 0 0\nVAL \"123.456.789\" \"123.456.789\" \"\" 4 15\nsame")
+    }
+}
+
+test "values: number handling, VAL=10e3 -> \"10e3\"" {
+    provide { std.sys.Host } {
+        reads("VAL=10e3", "1 0 0\nVAL \"10e3\" \"10e3\" \"\" 4 8\nsame")
+    }
+}
+
+test "values: number handling, VAL=001 -> \"001\"" {
+    provide { std.sys.Host } {
+        reads("VAL=001", "1 0 0\nVAL \"001\" \"001\" \"\" 4 7\nsame")
+    }
+}
+
+test "values: number handling, VAL=01 -> \"01\"" {
+    provide { std.sys.Host } {
+        reads("VAL=01", "1 0 0\nVAL \"01\" \"01\" \"\" 4 6\nsame")
+    }
+}
+
+test "values: number handling, VAL=123. -> \"123.\"" {
+    provide { std.sys.Host } {
+        reads("VAL=123.", "1 0 0\nVAL \"123.\" \"123.\" \"\" 4 8\nsame")
+    }
+}
+
+test "values: number handling, VAL=123.. -> \"123..\"" {
+    provide { std.sys.Host } {
+        reads("VAL=123..", "1 0 0\nVAL \"123..\" \"123..\" \"\" 4 9\nsame")
+    }
+}
+
+test "values: number handling, VAL=Infinity -> \"Infinity\"" {
+    provide { std.sys.Host } {
+        reads("VAL=Infinity", "1 0 0\nVAL \"Infinity\" \"Infinity\" \"\" 4 12\nsame")
+    }
+}
+
+test "values: number handling, VAL=92183090832018209318123781721.12231 -> \"92183090832018209318123781721.12231\"" {
+    provide { std.sys.Host } {
+        reads("VAL=92183090832018209318123781721.12231", "1 0 0\nVAL \"92183090832018209318123781721.12231\" \"92183090832018209318123781721.12231\" \"\" 4 39\nsame")
+    }
+}
+
+test "values: number handling, VAL=1.23123412341234123414352345234523452345234523452345234523452345234523452345 -> \"1.23123412341234123414352345234523452345234523452345234523452345234523452345\"" {
+    provide { std.sys.Host } {
+        reads("VAL=1.23123412341234123414352345234523452345234523452345234523452345234523452345", "1 0 0\nVAL \"1.23123412341234123414352345234523452345234523452345234523452345234523452345\" \"1.23123412341234123414352345234523452345234523452345234523452345234523452345\" \"\" 4 80\nsame")
+    }
+}
+
+test "values: number handling, VAL=9007199254740991 -> 9007199254740991 [number]" {
+    provide { std.sys.Host } {
+        reads("VAL=9007199254740991", "1 0 0\nVAL 9007199254740991 9007199254740991 \"\" 4 20\nsame")
+    }
+}
+
+test "values: number handling, VAL=9007199254740992 -> \"9007199254740992\"" {
+    provide { std.sys.Host } {
+        reads("VAL=9007199254740992", "1 0 0\nVAL \"9007199254740992\" \"9007199254740992\" \"\" 4 20\nsame")
+    }
+}
+
+test "values: function calls, VAL=foo() -> FUNCTION: foo([])" {
+    provide { std.sys.Host } {
+        reads("VAL=foo()", "1 0 0\nVAL foo[] undefined \"\" 4 9\nsame")
+    }
+}
+
+test "values: function calls, VAL=foo( ) -> FUNCTION: foo([])" {
+    provide { std.sys.Host } {
+        reads("VAL=foo( )", "1 0 0\nVAL foo[] undefined \"\" 4 10")
+    }
+}
+
+test "values: function calls, VAL=\"foo()\" -> \"foo()\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"foo()\"", "1 0 0\nVAL \"foo()\" \"foo()\" \"\" 4 11\nsame")
+    }
+}
+
+test "values: function calls, VAL=bad-fn-name() -> \"bad-fn-name()\"" {
+    provide { std.sys.Host } {
+        reads("VAL=bad-fn-name()", "1 0 0\nVAL \"bad-fn-name()\" \"bad-fn-name()\" \"\" 4 17\nsame")
+    }
+}
+
+test "values: function calls, VAL=0badFn() -> \"0badFn()\"" {
+    provide { std.sys.Host } {
+        reads("VAL=0badFn()", "1 0 0\nVAL \"0badFn()\" \"0badFn()\" \"\" 4 12\nsame")
+    }
+}
+
+test "values: function calls, VAL=foo(123) -> FUNCTION: foo([123])" {
+    provide { std.sys.Host } {
+        reads("VAL=foo(123)", "1 0 0\nVAL foo[123] undefined \"\" 4 12\nsame")
+    }
+}
+
+test "values: function calls, VAL=foo(abc,true,123) -> FUNCTION: foo([\"abc\",true,123])" {
+    provide { std.sys.Host } {
+        reads("VAL=foo(abc,true,123)", "1 0 0\nVAL foo[\"abc\", true, 123] undefined \"\" 4 21")
+    }
+}
+
+test "values: function calls, VAL=foo( 1 , 2 , 3 ) -> FUNCTION: foo([1,2,3])" {
+    provide { std.sys.Host } {
+        reads("VAL=foo( 1 , 2 , 3 )", "1 0 0\nVAL foo[1, 2, 3] undefined \"\" 4 20")
+    }
+}
+
+test "values: function calls, VAL=foo( 'sq' , \"dq\" , `bt`, nq ) -> FUNCTION: foo([\"sq\",\"dq\",\"bt\",\"nq\"])" {
+    provide { std.sys.Host } {
+        reads("VAL=foo( 'sq' , \"dq\" , `bt`, nq )", "1 0 0\nVAL foo[\"sq\", \"dq\", \"bt\", \"nq\"] undefined \"\" 4 33")
+    }
+}
+
+test "values: function calls, VAL=foo(unq#uoted) -> FUNCTION: foo([\"unq#uoted\"])" {
+    provide { std.sys.Host } {
+        reads("VAL=foo(unq#uoted)", "1 0 0\nVAL foo[\"unq#uoted\"] undefined \"\" 4 18\nsame")
+    }
+}
+
+test "values: function calls, VAL=foo(key1=foo, key2=bar) -> FUNCTION: foo({\"key1\":\"foo\",\"key2\":\"bar\"})" {
+    provide { std.sys.Host } {
+        reads("VAL=foo(key1=foo, key2=bar)", "1 0 0\nVAL foo{key1: \"foo\", key2: \"bar\"} undefined \"\" 4 27\nsame")
+    }
+}
+
+test "values: function calls, VAL=foo(key1=123, key2=\"\\\")#\") -> FUNCTION: foo({\"key1\":123,\"key2\":\"\\\")#\"})" {
+    provide { std.sys.Host } {
+        reads("VAL=foo(key1=123, key2=\"\\\")#\")", "1 0 0\nVAL foo{key1: 123, key2: \"\\\")#\"} undefined \"\" 4 30\nsame")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= \"dquote\" -> \"dquote\"" {
+    provide { std.sys.Host } {
+        reads("VAL= \"dquote\"", "1 0 0\nVAL \"dquote\" \"dquote\" \"\" 5 13")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= 'squote' -> \"squote\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\t'squote'", "1 0 0\nVAL \"squote\" \"squote\" \"\" 5 13")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= `backtick` -> \"backtick\"" {
+    provide { std.sys.Host } {
+        reads("VAL= `backtick`", "1 0 0\nVAL \"backtick\" \"backtick\" \"\" 5 15")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL=  \"with spaces\" # comment -> \"with spaces\"" {
+    provide { std.sys.Host } {
+        reads("VAL=  \"with spaces\" # comment", "1 0 0\nVAL \"with spaces\" \"with spaces\" \"\" 6 19")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= \"\"\"multi↩line\"\"\" -> \"multi↩line\"" {
+    provide { std.sys.Host } {
+        reads("VAL= \"\"\"multi\nline\"\"\"", "1 0 0\nVAL \"multi\\nline\" \"multi\\nline\" \"\" 5 21")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= foo(1, 2) -> FUNCTION: foo([1,2])" {
+    provide { std.sys.Host } {
+        reads("VAL= foo(1, 2)", "1 0 0\nVAL foo[1, 2] undefined \"\" 5 14")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL=   \"mixed\" -> \"mixed\"" {
+    provide { std.sys.Host } {
+        reads("VAL= \t \"mixed\"", "1 0 0\nVAL \"mixed\" \"mixed\" \"\" 7 14")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= \"trailing\"    -> \"trailing\"" {
+    provide { std.sys.Host } {
+        reads("VAL= \"trailing\"   ", "1 0 0\nVAL \"trailing\" \"trailing\" \"\" 5 15")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= unquoted -> \"unquoted\"" {
+    provide { std.sys.Host } {
+        reads("VAL= unquoted", "1 0 0\nVAL \"unquoted\" \"unquoted\" \"\" 5 13")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= unquoted with spaces   -> \"unquoted with spaces\"" {
+    provide { std.sys.Host } {
+        reads("VAL= unquoted with spaces  ", "1 0 0\nVAL \"unquoted with spaces\" \"unquoted with spaces\" \"\" 5 27")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= true -> true [boolean]" {
+    provide { std.sys.Host } {
+        reads("VAL= true", "1 0 0\nVAL true true \"\" 5 9")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= 123 -> 123 [number]" {
+    provide { std.sys.Host } {
+        reads("VAL= 123", "1 0 0\nVAL 123 123 \"\" 5 8")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= \"123\" -> \"123\"" {
+    provide { std.sys.Host } {
+        reads("VAL= \"123\"", "1 0 0\nVAL \"123\" \"123\" \"\" 5 10")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL=    -> undefined [undefined]" {
+    provide { std.sys.Host } {
+        reads("VAL=   ", "1 0 0\nVAL - undefined \"\" -")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL=  # comment -> undefined [undefined]" {
+    provide { std.sys.Host } {
+        reads("VAL=  # comment", "1 0 0\nVAL - undefined \"\" -")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= \"not closed -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("VAL= \"not closed", "16 16 Expected \"\\\\\\\"\", \"\\n\", [\"], or [^\"\\n] but end of input found.")
+    }
+}
+
+test "values: whitespace after the equals sign, VAL= \"x\" trailing -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("VAL= \"x\" trailing", "9 10 Expected \"#\", \"\\n\", or [ \\t] but \"t\" found.")
+    }
+}
+
+test "values: whitespace on both sides of the equals sign, VAL = \"x\"" {
+    provide { std.sys.Host } {
+        reads("VAL = \"x\"", "1 0 0\nVAL \"x\" \"x\" \"\" 6 9")
+    }
+}
+
+test "values: whitespace on both sides of the equals sign, VAL = 'x'" {
+    provide { std.sys.Host } {
+        reads("VAL\t=\t'x'", "1 0 0\nVAL \"x\" \"x\" \"\" 6 9")
+    }
+}
+
+test "values: whitespace on both sides of the equals sign, export VAL = \"x\"" {
+    provide { std.sys.Host } {
+        reads("export VAL = \"x\"", "1 0 0\nVAL \"x\" \"x\" \"\" 13 16")
+    }
+}
+
+test "values: whitespace on both sides of the equals sign, VAL = \"x\" # comment" {
+    provide { std.sys.Host } {
+        reads("VAL = \"x\" # comment", "1 0 0\nVAL \"x\" \"x\" \"\" 6 9")
+    }
+}
+
+test "values: whitespace on both sides of the equals sign, VAL = \"\"\"multi line\"\"\"" {
+    provide { std.sys.Host } {
+        reads("VAL = \"\"\"multi\nline\"\"\"", "1 0 0\nVAL \"multi\\nline\" \"multi\\nline\" \"\" 6 22")
+    }
+}
+
+test "values: whitespace on both sides of the equals sign, VAL = fn(a) parses as a function call" {
+    provide { std.sys.Host } {
+        reads("VAL = fn(a)", "1 0 0\nVAL fn[\"a\"] undefined \"\" 6 11")
+    }
+}
+
+test "values: literals after whitespace following the equals sign, ARR = [a, b] and OBJ = { k=v } parse as literals" {
+    provide { std.sys.Host } {
+        reads("ARR = [a, b]\nOBJ = { k=v }", "2 0 0\nARR [\"a\", \"b\"] [\"a\", \"b\"] \"\" 6 12\nOBJ {k: \"v\"} {k: \"v\"} \"\" 19 26")
+    }
+}
+
+test "values: post-comment handling, VAL=#comment -> undefined [undefined]" {
+    provide { std.sys.Host } {
+        reads("VAL=#comment", "1 0 0\nVAL - undefined \"\" -")
+    }
+}
+
+test "values: post-comment handling, VAL= #comment -> undefined [undefined]" {
+    provide { std.sys.Host } {
+        reads("VAL= #comment", "1 0 0\nVAL - undefined \"\" -\nsame")
+    }
+}
+
+test "values: post-comment handling, VAL=# -> undefined [undefined]" {
+    provide { std.sys.Host } {
+        reads("VAL=#", "1 0 0\nVAL - undefined \"\" -")
+    }
+}
+
+test "values: post-comment handling, VAL=foo#comment -> \"foo\"" {
+    provide { std.sys.Host } {
+        reads("VAL=foo#comment", "1 0 0\nVAL \"foo\" \"foo\" \"\" 4 7")
+    }
+}
+
+test "values: post-comment handling, VAL=\"foo\" #comment -> \"foo\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"foo\" #comment", "1 0 0\nVAL \"foo\" \"foo\" \"\" 4 9\nsame")
+    }
+}
+
+test "values: post-comment handling, VAL=\"foo#comment\"#more -> \"foo#comment\"" {
+    provide { std.sys.Host } {
+        reads("VAL=\"foo#comment\"#more", "1 0 0\nVAL \"foo#comment\" \"foo#comment\" \"\" 4 17")
+    }
+}
+
+test "values: post-comment handling, VAL=123#comment -> 123 [number]" {
+    provide { std.sys.Host } {
+        reads("VAL=123#comment", "1 0 0\nVAL 123 123 \"\" 4 7")
+    }
+}
+
+test "values: post-comment handling, VAL=123 #comment -> 123 [number]" {
+    provide { std.sys.Host } {
+        reads("VAL=123 #comment", "1 0 0\nVAL 123 123 \"\" 4 8\nsame")
+    }
+}
+
+test "values: post-comment handling, VAL=123 # @dec -> 123 [number]" {
+    provide { std.sys.Host } {
+        reads("VAL=123 # @dec", "1 0 0\nVAL 123 123 \"\" 4 8\n  @dec false true undefined\nsame")
+    }
+}
+
+test "values: post-comment handling, VAL=foo(fn#arg) #post-comment -> FUNCTION: foo([\"fn#arg\"])" {
+    provide { std.sys.Host } {
+        reads("VAL=foo(fn#arg) #post-comment", "1 0 0\nVAL foo[\"fn#arg\"] undefined \"\" 4 15\nsame")
+    }
+}
+
+test "values: regex-like strings and paths with slashes, regex-like strings are parsed as plain strings in config values" {
+    provide { std.sys.Host } {
+        reads("VAL=/foo/", "1 0 0\nVAL \"/foo/\" \"/foo/\" \"\" 4 9\nsame")
+    }
+}
+
+test "values: regex-like strings and paths with slashes, unquoted path with multiple slashes is parsed correctly" {
+    provide { std.sys.Host } {
+        reads("VAL=/folder/foo/bar", "1 0 0\nVAL \"/folder/foo/bar\" \"/folder/foo/bar\" \"\" 4 19\nsame")
+    }
+}
+
+test "values: regex-like strings and paths with slashes, unquoted absolute path with trailing slash is parsed correctly" {
+    provide { std.sys.Host } {
+        reads("VAL=/usr/local/bin/", "1 0 0\nVAL \"/usr/local/bin/\" \"/usr/local/bin/\" \"\" 4 19\nsame")
+    }
+}
+
+test "values: regex-like strings and paths with slashes, quoted path with slashes is parsed correctly" {
+    provide { std.sys.Host } {
+        reads("VAL=\"/folder/foo/bar\"", "1 0 0\nVAL \"/folder/foo/bar\" \"/folder/foo/bar\" \"\" 4 21\nsame")
+    }
+}
+
+test "values: regex-like strings and paths with slashes, single-quoted path with slashes is parsed correctly" {
+    provide { std.sys.Host } {
+        reads("VAL='/folder/foo/bar'", "1 0 0\nVAL \"/folder/foo/bar\" \"/folder/foo/bar\" \"\" 4 21\nsame")
+    }
+}
+
+test "values: regex-like strings and paths with slashes, path in function arg is parsed as plain string" {
+    provide { std.sys.Host } {
+        reads("VAL=foo(/some/path, bar)", "1 0 0\nVAL foo[\"/some/path\", \"bar\"] undefined \"\" 4 24\nsame")
+    }
+}
+
+test "values: regex-like strings and paths with slashes, path in key=value function arg is parsed as plain string" {
+    provide { std.sys.Host } {
+        reads("VAL=foo(path=/some/dir/file.txt)", "1 0 0\nVAL foo{path: \"/some/dir/file.txt\"} undefined \"\" 4 32\nsame")
+    }
+}
+
+test "values: regex-like strings and paths with slashes, regex-like strings inside function args are parsed as plain strings" {
+    provide { std.sys.Host } {
+        reads("VAL=foo(/^dev.*/, bar)", "1 0 0\nVAL foo[\"/^dev.*/\", \"bar\"] undefined \"\" 4 22\nsame")
+    }
+}
+
+test "values: regex-like strings and paths with slashes, regex-like strings in key=value function args are parsed as plain strings" {
+    provide { std.sys.Host } {
+        reads("VAL=foo(matches=/^https:\\/\\//)", "1 0 0\nVAL foo{matches: \"/^https:\\\\/\\\\//\"} undefined \"\" 4 30\nsame")
+    }
+}
+
+test "values: array literal item values, parses [a, b] as an array literal" {
+    provide { std.sys.Host } {
+        reads("VAL=[a, b]", "1 0 0\nVAL [\"a\", \"b\"] [\"a\", \"b\"] \"\" 4 10\nsame")
+    }
+}
+
+test "values: array literal item values, parses quoted elements in array literals" {
+    provide { std.sys.Host } {
+        reads("VAL=[\"a@example.com\", \"b@example.com\"]", "1 0 0\nVAL [\"a@example.com\", \"b@example.com\"] [\"a@example.com\", \"b@example.com\"] \"\" 4 38\nsame")
+    }
+}
+
+test "values: array literal item values, parses empty array literal" {
+    provide { std.sys.Host } {
+        reads("VAL=[]", "1 0 0\nVAL [] [] \"\" 4 6\nsame")
+    }
+}
+
+test "values: array literal item values, auto-coerces unquoted scalar elements" {
+    provide { std.sys.Host } {
+        reads("VAL=[1, true, x]", "1 0 0\nVAL [1, true, \"x\"] [1, true, \"x\"] \"\" 4 16\nsame")
+    }
+}
+
+test "values: array literal item values, supports multi-line array literals with trailing comma" {
+    provide { std.sys.Host } {
+        reads("VAL=[\n  one,\n  two,\n]", "1 0 0\nVAL [\"one\", \"two\"] [\"one\", \"two\"] \"\" 4 21")
+    }
+}
+
+test "values: array literal item values, expands ${REF} within array elements" {
+    provide { std.sys.Host } {
+        reads("VAL=[a, $${OTHER}]", "1 0 0\nVAL [\"a\", undefined] [\"a\", \"\"] \"\" 4 17\nsame")
+    }
+}
+
+test "values: array literal item values, expands ${REF} with adjacent text into concat within elements" {
+    provide { std.sys.Host } {
+        reads("VAL=[$${A}-suffix, b]", "1 0 0\nVAL [undefined, \"b\"] [\"-suffix\", \"b\"] \"\" 4 20\nsame")
+    }
+}
+
+test "values: array literal item values, supports nested arrays and objects" {
+    provide { std.sys.Host } {
+        reads("VAL=[a, [b, c], {k=v}]", "1 0 0\nVAL [\"a\", [\"b\", \"c\"], {k: \"v\"}] [\"a\", [\"b\", \"c\"], {k: \"v\"}] \"\" 4 22\nsame")
+    }
+}
+
+test "values: array literal item values, supports post comments after array literals" {
+    provide { std.sys.Host } {
+        reads("VAL=[a, b] # comment", "1 0 0\nVAL [\"a\", \"b\"] [\"a\", \"b\"] \"\" 4 10\nsame")
+    }
+}
+
+test "values: comments and hashes within array literals, supports trailing comments after elements" {
+    provide { std.sys.Host } {
+        reads("VAL=[\n  one, # first\n  two # last\n]", "1 0 0\nVAL [\"one\", \"two\"] [\"one\", \"two\"] \"\" 4 35")
+    }
+}
+
+test "values: comments and hashes within array literals, a hash glued to an unquoted element stays part of the value" {
+    provide { std.sys.Host } {
+        reads("VAL=[color#1, plain]", "1 0 0\nVAL [\"color#1\", \"plain\"] [\"color#1\", \"plain\"] \"\" 4 20\nsame")
+    }
+}
+
+test "values: object literal item values, parses {k=v} as an object literal" {
+    provide { std.sys.Host } {
+        reads("VAL={k=v, n=2}", "1 0 0\nVAL {k: \"v\", n: 2} {k: \"v\", n: 2} \"\" 4 14\nsame")
+    }
+}
+
+test "values: object literal item values, parses empty object literal" {
+    provide { std.sys.Host } {
+        reads("VAL={}", "1 0 0\nVAL {} {} \"\" 4 6\nsame")
+    }
+}
+
+test "values: object literal item values, supports trailing comments after entries" {
+    provide { std.sys.Host } {
+        reads("VAL={\n  api=https://a.com, # main api\n  docs=https://b.com # docs site\n}", "1 0 0\nVAL {api: \"https://a.com\", docs: \"https://b.com\"} {api: \"https://a.com\", docs: \"https://b.com\"} \"\" 4 72")
+    }
+}
+
+test "values: object literal item values, supports multi-line object literals with trailing comma" {
+    provide { std.sys.Host } {
+        reads("VAL={\n  api=https://a.com,\n  # comment\n  docs=https://b.com,\n}", "1 0 0\nVAL {api: \"https://a.com\", docs: \"https://b.com\"} {api: \"https://a.com\", docs: \"https://b.com\"} \"\" 4 62")
+    }
+}
+
+test "values: object literal item values, expands ${REF} within object values" {
+    provide { std.sys.Host } {
+        reads("VAL={url=$${BASE}, n=2}", "1 0 0\nVAL {n: 2} {url: \"\", n: 2} \"\" 4 22\nsame")
+    }
+}
+
+test "values: object literal item values, JSON-style objects fall back to plain strings" {
+    provide { std.sys.Host } {
+        reads("VAL={\"json\": \"blob\"}", "1 0 0\nVAL \"{\\\"json\\\": \\\"blob\\\"}\" \"{\\\"json\\\": \\\"blob\\\"}\" \"\" 4 20\nsame")
+    }
+}
+
+test "functions: function calls, concat() - no args" {
+    provide { std.sys.Host } {
+        reads("ITEM=concat()", "1 0 0\nITEM concat[] \"\" \"\" 5 13\nsame")
+    }
+}
+
+test "functions: function calls, concat() - single arg" {
+    provide { std.sys.Host } {
+        reads("ITEM=concat(\"a\")", "1 0 0\nITEM concat[\"a\"] \"a\" \"\" 5 16\nsame")
+    }
+}
+
+test "functions: function calls, concat() - multiple args" {
+    provide { std.sys.Host } {
+        reads("ITEM=concat(\"a\", \"b\", \"c\")", "1 0 0\nITEM concat[\"a\", \"b\", \"c\"] \"abc\" \"\" 5 26\nsame")
+    }
+}
+
+test "functions: function calls, fallback()" {
+    provide { std.sys.Host } {
+        reads("ITEM=fallback(\"\", undefined, \"default-val\")", "1 0 0\nITEM fallback[\"\", undefined, \"default-val\"] \"default-val\" \"\" 5 43\nsame")
+    }
+}
+
+test "functions: function calls, exec()" {
+    provide { std.sys.Host } {
+        reads("ITEM=exec(\"echo moo\")", "1 0 0\nITEM exec[\"echo moo\"] \"moo\" \"\" 5 21\nsame")
+    }
+}
+
+test "functions: function calls, ref()" {
+    provide { std.sys.Host } {
+        reads("FOO=foo-val\nITEM=ref(\"FOO\")", "2 0 0\nFOO \"foo-val\" \"foo-val\" \"\" 4 11\nITEM ref[\"FOO\"] \"foo-val\" \"\" 17 27\nsame")
+    }
+}
+
+test "functions: function calls, nested function calls - array" {
+    provide { std.sys.Host } {
+        reads("OTHERVAL=d\nITEM=concat(\"a\", fallback(\"\", \"b\"), exec(\"echo c\"), ref(OTHERVAL))", "2 0 0\nOTHERVAL \"d\" \"d\" \"\" 9 10\nITEM mixed \"abcd\" \"\" 16 77\nsame")
+    }
+}
+
+test "functions: function calls, nested function calls - key/value" {
+    provide { std.sys.Host } {
+        reads("ITEM=remap(\"foo\", aaa, zzz, fallback(\"\", \"foo\"), bar)", "1 0 0\nITEM mixed \"bar\" \"\" 5 53\nsame")
+    }
+}
+
+test "functions: exec expansion, exec expansion - unquoted" {
+    provide { std.sys.Host } {
+        reads("ITEM=$$(echo foo)", "1 0 0\nITEM exec[\"echo foo\"] \"foo\" \"\" 5 16\nsame")
+    }
+}
+
+test "functions: exec expansion, exec expansion within quotes - double quotes" {
+    provide { std.sys.Host } {
+        reads("ITEM=\"$$(echo foo)\"", "1 0 0\nITEM exec[\"echo foo\"] \"foo\" \"\" 5 18\nsame")
+    }
+}
+
+test "functions: exec expansion, exec expansion within quotes - backticks" {
+    provide { std.sys.Host } {
+        reads("ITEM=`$$(echo foo)`", "1 0 0\nITEM exec[\"echo foo\"] \"foo\" \"\" 5 18\nsame")
+    }
+}
+
+test "functions: exec expansion, exec expansion within quotes - single quotes (NOT EXPANDED)" {
+    provide { std.sys.Host } {
+        reads("ITEM='$$(echo foo)'", "1 0 0\nITEM \"$$(echo foo)\" \"$$(echo foo)\" \"\" 5 18\nsame")
+    }
+}
+
+test "functions: exec expansion, exec expansion with quotes inside" {
+    provide { std.sys.Host } {
+        reads("ITEM=$$(echo \"foo bar\")", "1 0 0\nITEM exec[\"echo \\\"foo bar\\\"\"] \"foo bar\" \"\" 5 22\nsame")
+    }
+}
+
+test "functions: exec expansion, exec expansion with nested parentheses" {
+    provide { std.sys.Host } {
+        reads("ITEM=$$(printf %s 'foo(bar)')", "1 0 0\nITEM exec[\"printf %s 'foo(bar)'\"] \"foo(bar)\" \"\" 5 28\nsame")
+    }
+}
+
+test "functions: exec expansion, exec expansion with paren inside quotes" {
+    provide { std.sys.Host } {
+        reads("ITEM=$$(printf %s 'join(\".\")')", "1 0 0\nITEM exec[\"printf %s 'join(\\\".\\\")'\"] \"join(\\\".\\\")\" \"\" 5 29\nsame")
+    }
+}
+
+test "functions: exec expansion, exec expansion preserves space before simple ref" {
+    provide { std.sys.Host } {
+        reads("HOST=localhost\nITEM=$$(echo hello $$HOST)", "2 0 0\nHOST \"localhost\" \"localhost\" \"\" 5 14\nITEM mixed \"hello localhost\" \"\" 20 39\nsame")
+    }
+}
+
+test "functions: exec expansion, exec expansion preserves space before bracketed ref" {
+    provide { std.sys.Host } {
+        reads("HOST=localhost\nITEM=$$(echo hello $${HOST})", "2 0 0\nHOST \"localhost\" \"localhost\" \"\" 5 14\nITEM mixed \"hello localhost\" \"\" 20 41\nsame")
+    }
+}
+
+test "functions: exec expansion, exec expansion preserves space before ref - quoted" {
+    provide { std.sys.Host } {
+        reads("HOST=localhost\nITEM=\"$$(echo hello $$HOST)\"", "2 0 0\nHOST \"localhost\" \"localhost\" \"\" 5 14\nITEM mixed \"hello localhost\" \"\" 20 41\nsame")
+    }
+}
+
+test "functions: ref expansion, ref expansion - unquoted" {
+    provide { std.sys.Host } {
+        reads("OTHER=foo\nITEM=$${OTHER}", "2 0 0\nOTHER \"foo\" \"foo\" \"\" 6 9\nITEM ref[\"OTHER\"] \"foo\" \"\" 15 23\nsame")
+    }
+}
+
+test "functions: ref expansion, ref expansion within quotes - double quotes" {
+    provide { std.sys.Host } {
+        reads("OTHER=foo\nITEM=\"$${OTHER}\"", "2 0 0\nOTHER \"foo\" \"foo\" \"\" 6 9\nITEM ref[\"OTHER\"] \"foo\" \"\" 15 25\nsame")
+    }
+}
+
+test "functions: ref expansion, ref expansion within quotes - backtick" {
+    provide { std.sys.Host } {
+        reads("OTHER=foo\nITEM=`$${OTHER}`", "2 0 0\nOTHER \"foo\" \"foo\" \"\" 6 9\nITEM ref[\"OTHER\"] \"foo\" \"\" 15 25\nsame")
+    }
+}
+
+test "functions: ref expansion, ref expansion within quotes - single quotes (NOT EXPANDED)" {
+    provide { std.sys.Host } {
+        reads("OTHER=foo\nITEM='$${OTHER}'", "2 0 0\nOTHER \"foo\" \"foo\" \"\" 6 9\nITEM \"$${OTHER}\" \"$${OTHER}\" \"\" 15 25\nsame")
+    }
+}
+
+test "functions: ref expansion, ref expansion - simple (no brackets)" {
+    provide { std.sys.Host } {
+        reads("OTHER=foo\nITEM=$$OTHER", "2 0 0\nOTHER \"foo\" \"foo\" \"\" 6 9\nITEM ref[\"OTHER\"] \"foo\" \"\" 15 21\nsame")
+    }
+}
+
+test "functions: ref expansion, ref expansion - with brackets" {
+    provide { std.sys.Host } {
+        reads("FOO=foo\nITEM=$${FOO}", "2 0 0\nFOO \"foo\" \"foo\" \"\" 4 7\nITEM ref[\"FOO\"] \"foo\" \"\" 13 19\nsame")
+    }
+}
+
+test "functions: ref expansion, ref fallback - \":-\" separator" {
+    provide { std.sys.Host } {
+        reads("ITEM=$${FOO:-defaultfoo}", "1 0 0\nITEM mixed \"defaultfoo\" \"\" 5 23\nsame")
+    }
+}
+
+test "functions: ref expansion, ref fallback - \"-\" separator" {
+    provide { std.sys.Host } {
+        reads("ITEM=$${FOO-defaultfoo}", "1 0 0\nITEM mixed \"defaultfoo\" \"\" 5 22\nsame")
+    }
+}
+
+test "functions: ref expansion, ref fallback - \":\" in default value" {
+    provide { std.sys.Host } {
+        reads("ITEM=$${FOO:-default:-foo}", "1 0 0\nITEM mixed \"default:-foo\" \"\" 5 25\nsame")
+    }
+}
+
+test "functions: ref expansion, ref defaults - default not used" {
+    provide { std.sys.Host } {
+        reads("FOO=foo\nITEM=$${FOO:-defaultfoo}", "2 0 0\nFOO \"foo\" \"foo\" \"\" 4 7\nITEM mixed \"foo\" \"\" 13 31\nsame")
+    }
+}
+
+test "functions: ref expansion, ref expansion - whitespace around equals, unquoted" {
+    provide { std.sys.Host } {
+        reads("OTHER=foo\nITEM = $$OTHER", "2 0 0\nOTHER \"foo\" \"foo\" \"\" 6 9\nITEM ref[\"OTHER\"] \"foo\" \"\" 17 23")
+    }
+}
+
+test "functions: ref expansion, ref expansion - whitespace around equals, double quotes" {
+    provide { std.sys.Host } {
+        reads("OTHER=foo\nITEM = \"$${OTHER}-bar\"", "2 0 0\nOTHER \"foo\" \"foo\" \"\" 6 9\nITEM mixed \"foo-bar\" \"\" 17 31")
+    }
+}
+
+test "functions: ref expansion, ref expansion - whitespace around equals, single quotes (NOT EXPANDED)" {
+    provide { std.sys.Host } {
+        reads("OTHER=foo\nITEM = '$${OTHER}'", "2 0 0\nOTHER \"foo\" \"foo\" \"\" 6 9\nITEM \"$${OTHER}\" \"$${OTHER}\" \"\" 17 27")
+    }
+}
+
+test "functions: complex cases, multiple expansions" {
+    provide { std.sys.Host } {
+        reads("FOO=foo\nBAR=bar\nITEM=$${FOO}-$$BAR-$$(echo baz)-$${UNDEF:-qux}", "3 0 0\nFOO \"foo\" \"foo\" \"\" 4 7\nBAR \"bar\" \"bar\" \"\" 12 15\nITEM mixed \"foo-bar-baz-qux\" \"\" 21 58\nsame")
+    }
+}
+
+test "functions: complex cases, multiple expansions w/ pre+post strings" {
+    provide { std.sys.Host } {
+        reads("FOO=foo\nBAR=bar\nITEM=pre-$${FOO}-$$BAR-$$(echo baz)-post", "3 0 0\nFOO \"foo\" \"foo\" \"\" 4 7\nBAR \"bar\" \"bar\" \"\" 12 15\nITEM mixed \"pre-foo-bar-baz-post\" \"\" 21 53\nsame")
+    }
+}
+
+test "functions: complex cases, expansion nested in function" {
+    provide { std.sys.Host } {
+        reads("OTHERVAL=other\nITEM=fallback(\"\", \"$${OTHERVAL}\")", "2 0 0\nOTHERVAL \"other\" \"other\" \"\" 9 14\nITEM mixed \"other\" \"\" 20 47\nsame")
+    }
+}
+
+test "functions: multi-line function calls in values, basic multi-line concat" {
+    provide { std.sys.Host } {
+        reads("ITEM=concat(\n  \"a\",\n  \"b\",\n  \"c\"\n)", "1 0 0\nITEM concat[\"a\", \"b\", \"c\"] \"abc\" \"\" 5 34")
+    }
+}
+
+test "functions: multi-line function calls in values, multi-line with nested function" {
+    provide { std.sys.Host } {
+        reads("ITEM=concat(\n  \"prefix-\",\n  fallback(\"\", \"f1\"),\n  fallback(\n    \"\",\n    \"f2\"\n  ),\n  \"-suffix\"\n)", "1 0 0\nITEM mixed \"prefix-f1f2-suffix\" \"\" 5 95")
+    }
+}
+
+test "functions: multi-line function calls in values, multi-line with varying indentation" {
+    provide { std.sys.Host } {
+        reads("ITEM=concat(\n\"a\",\n    \"b\",\n  \"c\"\n)", "1 0 0\nITEM concat[\"a\", \"b\", \"c\"] \"abc\" \"\" 5 34")
+    }
+}
+
+test "functions: multi-line function calls in values, multi-line with positional args" {
+    provide { std.sys.Host } {
+        reads("ITEM=remap(\n  \"baz\",\n  baz, bar,\n  qux, foo\n)", "1 0 0\nITEM remap[\"baz\", \"baz\", \"bar\", \"qux\", \"foo\"] \"bar\" \"\" 5 45")
+    }
+}
+
+test "functions: multi-line function calls in values, multi-line empty" {
+    provide { std.sys.Host } {
+        reads("ITEM=concat(\n)", "1 0 0\nITEM concat[] \"\" \"\" 5 14")
+    }
+}
+
+test "functions: multi-line function calls in values, value after multi-line function" {
+    provide { std.sys.Host } {
+        reads("ITEM1=concat(\n  \"a\",\n  \"b\"\n)\nITEM2=simple", "2 0 0\nITEM1 concat[\"a\", \"b\"] \"ab\" \"\" 6 28\nITEM2 \"simple\" \"simple\" \"\" 35 41")
+    }
+}
+
+test "functions: multi-line function calls in values, multi-line with a commented-out arg and trailing post-comments" {
+    provide { std.sys.Host } {
+        reads("ITEM=concat(\n  \"a\", # first part\n  # \"b\" is disabled,\n  \"c\",\n)", "1 0 0\nITEM concat[\"a\", \"c\"] \"ac\" \"\" 5 62")
+    }
+}
+
+test "functions: multi-line function calls in values, commented-out arg via double hash" {
+    provide { std.sys.Host } {
+        reads("ITEM=concat(\n  \"x\",\n  ## \"y\",\n  \"z\"\n)", "1 0 0\nITEM concat[\"x\", \"z\"] \"xz\" \"\" 5 37")
+    }
+}
+
+test "functions: object/array literals in item values (multi-line + comments), array literal: skips a commented-out entry and a trailing post-comment" {
+    provide { std.sys.Host } {
+        reads("ITEM=fn([\n  ALPHA,\n  # BETA disabled,\n  GAMMA, # primary\n])", "1 0 0\nITEM mixed undefined \"\" 5 59")
+    }
+}
+
+test "functions: object/array literals in item values (multi-line + comments), object literal: skips a commented-out entry and a trailing post-comment" {
+    provide { std.sys.Host } {
+        reads("ITEM=fn({\n  count=3, # retries\n  # backoff=2,\n  timeout=30,\n})", "1 0 0\nITEM mixed undefined \"\" 5 62")
+    }
+}
+
+test "functions: object/array literals in item values (multi-line + comments), comment-only and blank interior lines do not break the array" {
+    provide { std.sys.Host } {
+        reads("ITEM=fn([\n  ONE,\n  # just a comment\n  TWO,\n])", "1 0 0\nITEM mixed undefined \"\" 5 45")
+    }
+}
+
+test "functions: object/array literals in item values (multi-line + comments), nested literal inside a multi-line literal, with comments" {
+    provide { std.sys.Host } {
+        reads("ITEM=fn({\n  items=[\n    1,\n    # 2 disabled,\n    3,\n  ], # the list\n})", "1 0 0\nITEM mixed undefined \"\" 5 70")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec` -> {\"dec\":true}" {
+    provide { std.sys.Host } {
+        reads("# @dec\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec false true undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec=true` -> {\"dec\":true}" {
+    provide { std.sys.Host } {
+        reads("# @dec=true\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=true false true undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec=undefined` -> {}" {
+    provide { std.sys.Host } {
+        reads("# @dec=undefined\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=undefined false undefined undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec=foo` -> {\"dec\":\"foo\"}" {
+    provide { std.sys.Host } {
+        reads("# @dec=foo\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=foo false \"foo\" undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec=foo#bar` -> {\"dec\":\"foo\"}" {
+    provide { std.sys.Host } {
+        reads("# @dec=foo#bar\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=foo false \"foo\" undefined")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec=null` -> {\"dec\":\"null\"}" {
+    provide { std.sys.Host } {
+        reads("# @dec=null\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=null false \"null\" undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec=123` -> {\"dec\":123}" {
+    provide { std.sys.Host } {
+        reads("# @dec=123\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=123 false 123 undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec=123.456` -> {\"dec\":123.456}" {
+    provide { std.sys.Host } {
+        reads("# @dec=123.456\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=123.456 false 123.456 undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec=123.456.789` -> {\"dec\":\"123.456.789\"}" {
+    provide { std.sys.Host } {
+        reads("# @dec=123.456.789\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=123.456.789 false \"123.456.789\" undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec=123e10` -> {\"dec\":\"123e10\"}" {
+    provide { std.sys.Host } {
+        reads("# @dec=123e10\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=123e10 false \"123e10\" undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec=\"foo\"` -> {\"dec\":\"foo\"}" {
+    provide { std.sys.Host } {
+        reads("# @dec=\"foo\"\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=\"foo\" false \"foo\" undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec=\"@#\\\"()\"` -> {\"dec\":\"@#\\\"()\"}" {
+    provide { std.sys.Host } {
+        reads("# @dec=\"@#\\\"()\"\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=\"@#\\\"()\" false \"@#\\\"()\" undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, static value parsing, check `# @dec=@bar@` -> {\"dec\":\"@bar@\"}" {
+    provide { std.sys.Host } {
+        reads("# @dec=@bar@\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=@bar@ false \"@bar@\" undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, function call parsing, check `# @dec=decFn()` -> {\"dec\":{\"fnName\":\"decFn\",\"fnArgs\":[]}}" {
+    provide { std.sys.Host } {
+        reads("# @dec=decFn()\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=decFn() false decFn[] undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, function call parsing, check `# @dec=decFn(arrArg)` -> {\"dec\":{\"fnName\":\"decFn\",\"fnArgs\":[\"arrArg\"]}}" {
+    provide { std.sys.Host } {
+        reads("# @dec=decFn(arrArg)\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=decFn(arrArg) false decFn[\"arrArg\"] undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, function call parsing, check `# @dec=decFn(arrArg1, \"arrArg2\")` -> {\"dec\":{\"fnName\":\"decFn\",\"fnArgs\":[\"arrArg1\",\"arrArg2\"]}}" {
+    provide { std.sys.Host } {
+        reads("# @dec=decFn(arrArg1, \"arrArg2\")\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=decFn(arrArg1, \"arrArg2\") false decFn[\"arrArg1\", \"arrArg2\"] undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, function call parsing, check `# @dec=decFn(k1=v1)` -> {\"dec\":{\"fnName\":\"decFn\",\"fnArgs\":{\"k1\":\"v1\"}}}" {
+    provide { std.sys.Host } {
+        reads("# @dec=decFn(k1=v1)\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=decFn(k1=v1) false decFn{k1: \"v1\"} undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, function call parsing, check `# @dec=decFn(k1=v1, k2=\"v2\")` -> {\"dec\":{\"fnName\":\"decFn\",\"fnArgs\":{\"k1\":\"v1\",\"k2\":\"v2\"}}}" {
+    provide { std.sys.Host } {
+        reads("# @dec=decFn(k1=v1, k2=\"v2\")\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=decFn(k1=v1, k2=\"v2\") false decFn{k1: \"v1\", k2: \"v2\"} undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, function call parsing, check `# @enableFoo()` -> {\"enableFoo\":{\"fnArgs\":[]}}" {
+    provide { std.sys.Host } {
+        reads("# @enableFoo()\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @enableFoo() false ()[] undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, function call parsing, check `# @enableFoo(bar)` -> {\"enableFoo\":{\"fnArgs\":[\"bar\"]}}" {
+    provide { std.sys.Host } {
+        reads("# @enableFoo(bar)\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @enableFoo(bar) false ()[\"bar\"] undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, function call parsing, check `# @import(../some/path)` -> {\"import\":{\"fnArgs\":[\"../some/path\"]}}" {
+    provide { std.sys.Host } {
+        reads("# @import(../some/path)\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @import(../some/path) false ()[\"../some/path\"] undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, object/array literal values `@dec={k=v}` / `@dec=[a,b]`, parses `{k=v}` as an object literal (not a bare fn call)" {
+    provide { std.sys.Host } {
+        reads("# @sensitive={preventLeaks=false}\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @sensitive={preventLeaks=false} false {preventLeaks: false} undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, object/array literal values `@dec={k=v}` / `@dec=[a,b]`, parses `[a, b, c]` as an array literal" {
+    provide { std.sys.Host } {
+        reads("# @dec=[a, b, c]\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=[a, b, c] false [\"a\", \"b\", \"c\"] undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, object/array literal values `@dec={k=v}` / `@dec=[a,b]`, supports nesting inside function args" {
+    provide { std.sys.Host } {
+        reads("# @dec=fn(opts={x=1}, items=[1, 2])\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=fn(opts={x=1}, items=[1, 2]) false fn{} undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, object/array literal values `@dec={k=v}` / `@dec=[a,b]`, round-trips via toString()" {
+    provide { std.sys.Host } {
+        reads("# @sensitive={preventLeaks=false}\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @sensitive={preventLeaks=false} false {preventLeaks: false} undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, multi-line object/array literals (`#` continuation), parses a multi-line array literal" {
+    provide { std.sys.Host } {
+        reads("# @dec=[\n#   a,\n#   b,\n#   c,\n# ]\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=[a, b, c] false [\"a\", \"b\", \"c\"] undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line object/array literals (`#` continuation), parses a multi-line array without a trailing comma" {
+    provide { std.sys.Host } {
+        reads("# @dec=[\n#   a,\n#   b\n# ]\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=[a, b] false [\"a\", \"b\"] undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line object/array literals (`#` continuation), parses a multi-line object literal" {
+    provide { std.sys.Host } {
+        reads("# @sensitive={\n#   preventLeaks=false,\n#   foo=bar,\n# }\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @sensitive={preventLeaks=false, foo=bar} false {preventLeaks: false, foo: \"bar\"} undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line object/array literals (`#` continuation), parses a multi-line array passed as a function arg (e.g. `@import(..., pick=[...])`)" {
+    provide { std.sys.Host } {
+        reads("# @import(\n#   ./.env.shared,\n#   pick=[\n#     KEY1,\n#     KEY2,\n#     KEY3,\n#   ],\n# )\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @import(./.env.shared, pick=[KEY1, KEY2, KEY3]) false mixed undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line object/array literals (`#` continuation), skips comments inside a multi-line array nested in a decorator fn call (`@import(pick=[...])`)" {
+    provide { std.sys.Host } {
+        reads("# @import(\n#   ./.env.shared,\n#   pick=[\n#     KEY1,\n#     # KEY2 disabled for now,\n#     KEY3, # primary\n#   ],\n# )\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @import(./.env.shared, pick=[KEY1, KEY3]) false mixed undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line object/array literals (`#` continuation), parses nested multi-line literals" {
+    provide { std.sys.Host } {
+        reads("# @dec={\n#   items=[\n#     1,\n#     2,\n#   ],\n#   opts={\n#     retry=true,\n#   },\n# }\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec={items=[1, 2], opts={retry=true}} false {items: [1, 2], opts: {retry: true}} undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line object/array literals (`#` continuation), round-trips a multi-line literal to a single-line toString()" {
+    provide { std.sys.Host } {
+        reads("# @dec=[\n#   a,\n#   b,\n# ]\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=[a, b] false [\"a\", \"b\"] undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line object/array literals (`#` continuation), skips commented-out entries and trailing post-comments inside a multi-line literal" {
+    provide { std.sys.Host } {
+        reads("# @dec=[\n#   VAL1,\n# # COMMENTED_VAL,\n#   VAL3, # post comment\n# ]\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=[VAL1, VAL3] false [\"VAL1\", \"VAL3\"] undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line object/array literals (`#` continuation), keeps `#tag` selectors as values (a comment needs a space after the `#`)" {
+    provide { std.sys.Host } {
+        reads("# @import(./.env.shared, pick=[#frontend, !#internal, API_*]) # trailing comment\n# ---\nVAL=", "2 1 0\n  @import(./.env.shared, pick=[#frontend, !#internal, API_*]) false mixed undefined\nVAL - undefined \"\" -\nsame")
+    }
+}
+
+test "decorators: decorator parsing, multi-line object/array literals (`#` continuation), keeps `#tag` selectors on continuation lines of a multi-line literal" {
+    provide { std.sys.Host } {
+        reads("# @import(\n#   ./.env.shared,\n#   pick=[\n#     #frontend,\n#     # #legacy,\n#     KEY1, # note\n#   ],\n# )\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @import(./.env.shared, pick=[#frontend, KEY1]) false mixed undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line object/array literals (`#` continuation), skips comments inside a multi-line object literal" {
+    provide { std.sys.Host } {
+        reads("# @sensitive={\n#   preventLeaks=false, # leaves the system intentionally\n#   # enabled=false,\n# }\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @sensitive={preventLeaks=false} false {preventLeaks: false} undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line object/array literals (`#` continuation), does not swallow following config items when continuation lines omit `#`" {
+    provide { std.sys.Host } {
+        reads("# @dec=[\nKEY1=v1\nKEY2=v2\nVAL=", "3 0 0\nKEY1 \"v1\" \"v1\" \"\" 14 16\n  @dec=[ false \"[\" undefined\nKEY2 \"v2\" \"v2\" \"\" 22 24\nVAL - undefined \"\" -\nsame")
+    }
+}
+
+test "decorators: decorator parsing, multi-line function calls, multi-line @dec() call" {
+    provide { std.sys.Host } {
+        reads("# @import(\n#   ./.env.import,\n#   ITEM1,\n#   ITEM2,\n# )\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @import(./.env.import, ITEM1, ITEM2) false ()[\"./.env.import\", \"ITEM1\", \"ITEM2\"] undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line function calls, multi-line @dec=fn()" {
+    provide { std.sys.Host } {
+        reads("# @dec=someFn(\n#   arg1,\n#   arg2\n# )\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=someFn(arg1, arg2) false someFn[\"arg1\", \"arg2\"] undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line function calls, multi-line with key=value args" {
+    provide { std.sys.Host } {
+        reads("# @config(\n#   key1=val1,\n#   key2=\"val2\"\n# )\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @config(key1=val1, key2=\"val2\") false (){key1: \"val1\", key2: \"val2\"} undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line function calls, multi-line with varying indentation" {
+    provide { std.sys.Host } {
+        reads("# @import(\n#ITEM1,\n#  ITEM2,\n#    ITEM3\n#)\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @import(ITEM1, ITEM2, ITEM3) false ()[\"ITEM1\", \"ITEM2\", \"ITEM3\"] undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line function calls, multi-line decorator followed by another decorator on same closing line" {
+    provide { std.sys.Host } {
+        reads("# @import(\n#   ITEM1\n# ) @required\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @import(ITEM1) false ()[\"ITEM1\"] undefined\n  @required false true undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line function calls, empty multi-line fn call" {
+    provide { std.sys.Host } {
+        reads("# @doSomething(\n# )\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @doSomething() false ()[] undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line function calls, bad multi-line dec fn call (missing #)" {
+    provide { std.sys.Host } {
+        reads("# @import(\n./.env.import,\n#   ITEM1,\n#   ITEM2,\n# )\nVAL=", "11 12 Expected \"#\" or [ \\t] but \".\" found.")
+    }
+}
+
+test "decorators: decorator parsing, multi-line function calls, multi-line dec fn skips a commented-out interior line" {
+    provide { std.sys.Host } {
+        reads("# @import(\n#   ./.env.import,\n# #  ITEM1,\n#   ITEM2,\n# )\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @import(./.env.import, ITEM2) false ()[\"./.env.import\", \"ITEM2\"] undefined")
+    }
+}
+
+test "decorators: decorator parsing, multi-line function calls, multi-line dec fn skips a trailing post-comment on an arg" {
+    provide { std.sys.Host } {
+        reads("# @import(\n#   ./.env.import,\n#   ITEM1, # primary\n#   ITEM2,\n# )\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @import(./.env.import, ITEM1, ITEM2) false ()[\"./.env.import\", \"ITEM1\", \"ITEM2\"] undefined")
+    }
+}
+
+test "decorators: decorator parsing, regex-like values follow the ordinary value rules, check `# @dec=decFn(matches=/^[A-Z]+$/)` -> {\"dec\":{\"fnName\":\"decFn\",\"fnArgs\":{\"matches\":\"/^[A-Z]+$/\"}}}" {
+    provide { std.sys.Host } {
+        reads("# @dec=decFn(matches=/^[A-Z]+$$/)\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=decFn(matches=/^[A-Z]+$$/) false decFn{matches: \"/^[A-Z]+$$/\"} undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, regex-like values follow the ordinary value rules, check `# @dec=decFn(matches=/^abc$/i)` -> {\"dec\":{\"fnName\":\"decFn\",\"fnArgs\":{\"matches\":\"/^abc$/i\"}}}" {
+    provide { std.sys.Host } {
+        reads("# @dec=decFn(matches=/^abc$$/i)\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=decFn(matches=/^abc$$/i) false decFn{matches: \"/^abc$$/i\"} undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, regex-like values follow the ordinary value rules, check `# @dec=decFn(matches=\"^[0-9a-f]{7,40}$\")` -> {\"dec\":{\"fnName\":\"decFn\",\"fnArgs\":{\"matches\":\"^[0-9a-f]{7,40}$\"}}}" {
+    provide { std.sys.Host } {
+        reads("# @dec=decFn(matches=\"^[0-9a-f]{7,40}$$\")\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=decFn(matches=\"^[0-9a-f]{7,40}$$\") false decFn{matches: \"^[0-9a-f]{7,40}$$\"} undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, regex-like values follow the ordinary value rules, check `# @dec=/folder/foo/bar` -> {\"dec\":\"/folder/foo/bar\"}" {
+    provide { std.sys.Host } {
+        reads("# @dec=/folder/foo/bar\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=/folder/foo/bar false \"/folder/foo/bar\" undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, regex-like values follow the ordinary value rules, check `# @dec=decFn(/folder/foo/bar)` -> {\"dec\":{\"fnName\":\"decFn\",\"fnArgs\":[\"/folder/foo/bar\"]}}" {
+    provide { std.sys.Host } {
+        reads("# @dec=decFn(/folder/foo/bar)\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=decFn(/folder/foo/bar) false decFn[\"/folder/foo/bar\"] undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, regex-like values follow the ordinary value rules, check `# @dec=decFn(/usr/local/, /etc/)` -> {\"dec\":{\"fnName\":\"decFn\",\"fnArgs\":[\"/usr/local/\",\"/etc/\"]}}" {
+    provide { std.sys.Host } {
+        reads("# @dec=decFn(/usr/local/, /etc/)\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=decFn(/usr/local/, /etc/) false decFn[\"/usr/local/\", \"/etc/\"] undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, whitespace handling, check `#@dec=1` -> {\"dec\":1}" {
+    provide { std.sys.Host } {
+        reads("#@dec=1\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=1 false 1 undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, whitespace handling, check `# @dec=1` -> {\"dec\":1}" {
+    provide { std.sys.Host } {
+        reads("#\t@dec=1\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=1 false 1 undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, whitespace handling, check `#   @dec=1` -> {\"dec\":1}" {
+    provide { std.sys.Host } {
+        reads("#   @dec=1\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=1 false 1 undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, errors / weird cases, check `# @dec=` -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("# @dec=\nVAL=", "7 8 Expected \"[\", \"{\", [\"], ['], [^# \\n], [`], or [a-zA-Z] but \"\\n\" found.")
+    }
+}
+
+test "decorators: decorator parsing, errors / weird cases, check `# @dec=\"` -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("# @dec=\"\nVAL=", "8 9 Expected \"\\\\\\\"\", [\"], or [^\"\\n] but \"\\n\" found.")
+    }
+}
+
+test "decorators: decorator parsing, errors / weird cases, check `# @dec=\"foo` -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("# @dec=\"foo\nVAL=", "11 12 Expected \"\\\\\\\"\", [\"], or [^\"\\n] but \"\\n\" found.")
+    }
+}
+
+test "decorators: decorator parsing, errors / weird cases, check `# @dec=\"`\"` -> {\"dec\":\"`\"}" {
+    provide { std.sys.Host } {
+        reads("# @dec=\"`\"\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=\"`\" false \"`\" undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, errors / weird cases, check `# @dec=\"\\\"\"` -> {\"dec\":\"\\\"\"}" {
+    provide { std.sys.Host } {
+        reads("# @dec=\"\\\"\"\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=\"\\\"\" false \"\\\"\" undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, errors / weird cases, check `# @dec=qu\"ote` -> {\"dec\":\"qu\\\"ote\"}" {
+    provide { std.sys.Host } {
+        reads("# @dec=qu\"ote\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=qu\"ote false \"qu\\\"ote\" undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, errors / weird cases, check `# @dec=\"\"\"` -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("# @dec=\"\"\"\nVAL=", "9 10 Expected \"#\", \"\\n\", or [ \\t] but \"\\\"\" found.")
+    }
+}
+
+test "decorators: decorator parsing, errors / weird cases, check `# @dec1@dec2` -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("# @dec1@dec2\nVAL=", "7 8 Expected \"#\", \"(\", \"=\", \"\\n\", [ \\t], or [^ \\t\\n=()#@] but \"@\" found.")
+    }
+}
+
+test "decorators: decorator parsing, errors / weird cases, check `# @` -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("# @\nVAL=", "3 4 Expected [a-zA-Z] but \"\\n\" found.")
+    }
+}
+
+test "decorators: decorator parsing, errors / weird cases, check `# @0badDecorator` -> 🚨 _PARSE ERROR_" {
+    provide { std.sys.Host } {
+        reads("# @0badDecorator\nVAL=", "3 4 Expected [a-zA-Z] but \"0\" found.")
+    }
+}
+
+test "decorators: decorator parsing, comments and line breaks, mixed with comments " {
+    provide { std.sys.Host } {
+        reads("# comment before\n# @dec1\n# comment after\n#@dec2\nVAL=", "1 0 0\nVAL - undefined \"comment before\\ncomment after\" -\n  @dec1 false true undefined\n  @dec2 false true undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, comments and line breaks, multiple decorators on one line" {
+    provide { std.sys.Host } {
+        reads("# @bool  @email=\"me@example.com\" \t @num=123 \nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @bool false true undefined\n  @email=\"me@example.com\" false \"me@example.com\" undefined\n  @num=123 false 123 undefined")
+        reads("# @foo=bar @bool\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @foo=bar false \"bar\" undefined\n  @bool false true undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, comments and line breaks, multiple decorators on multiple lines" {
+    provide { std.sys.Host } {
+        reads("# @dec1 @dec2=123\n# @dec3\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec1 false true undefined\n  @dec2=123 false 123 undefined\n  @dec3 false true undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, comments and line breaks, decorators within text comments ignored" {
+    provide { std.sys.Host } {
+        reads("# will be @ignored\n# @dec\nVAL=", "1 0 0\nVAL - undefined \"will be @ignored\" -\n  @dec false true undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, comments and line breaks, extra blank line will detach comment from config item" {
+    provide { std.sys.Host } {
+        reads("# @dec\n\nVAL=", "2 1 0\n  @dec false true undefined\nVAL - undefined \"\" -")
+    }
+}
+
+test "decorators: decorator parsing, comments and line breaks, divider will detach comment from config item" {
+    provide { std.sys.Host } {
+        reads("# @dec\n# ---\nVAL=", "2 1 0\n  @dec false true undefined\nVAL - undefined \"\" -\nsame")
+    }
+}
+
+test "decorators: decorator parsing, comments and line breaks, extra post comments allowed after decorators" {
+    provide { std.sys.Host } {
+        reads("# @dec # more comments\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec false true undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, comments and line breaks, post comments are not parsed for decorators" {
+    provide { std.sys.Host } {
+        reads("# @dec # @ignored\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec false true undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, warnings on decorator-like comments with trailing text, should attach stray text to decorator for `# @foo blah`" {
+    provide { std.sys.Host } {
+        reads("# @foo blah\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @foo false true \"blah\"")
+    }
+}
+
+test "decorators: decorator parsing, warnings on decorator-like comments with trailing text, should attach stray text for `# @see https://example.com`" {
+    provide { std.sys.Host } {
+        reads("# @see https://example.com\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @see false true \"https://example.com\"")
+    }
+}
+
+test "decorators: decorator parsing, warnings on decorator-like comments with trailing text, should flag `# @todo: fix me later` as invalid name + stray text" {
+    provide { std.sys.Host } {
+        reads("# @todo: fix me later\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @todo: true true \"fix me later\"")
+    }
+}
+
+test "decorators: decorator parsing, warnings on decorator-like comments with trailing text, should flag `# @todo:` as invalid name" {
+    provide { std.sys.Host } {
+        reads("# @todo:\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @todo: true true undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, warnings on decorator-like comments with trailing text, should attach stray text to last decorator for `# @dec1 @dec2 bad comment`" {
+    provide { std.sys.Host } {
+        reads("# @dec1 @dec2 bad comment\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec1 false true undefined\n  @dec2 false true \"bad comment\"")
+    }
+}
+
+test "decorators: decorator parsing, warnings on decorator-like comments with trailing text, should attach stray text for `# @dec=foo bar`" {
+    provide { std.sys.Host } {
+        reads("# @dec=foo bar\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=foo false \"foo\" \"bar\"")
+    }
+}
+
+test "decorators: decorator parsing, warnings on decorator-like comments with trailing text, should attach stray text for `# @dec=\"foo\" not commented`" {
+    provide { std.sys.Host } {
+        reads("# @dec=\"foo\" not commented\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec=\"foo\" false \"foo\" \"not commented\"")
+    }
+}
+
+test "decorators: decorator parsing, warnings on decorator-like comments with trailing text, should flag `# @bad-decorator` as invalid name" {
+    provide { std.sys.Host } {
+        reads("# @bad-decorator\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @bad-decorator true true undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, warnings on decorator-like comments with trailing text, should flag only the bad decorator in `# @okDec @badDecWithColon:`" {
+    provide { std.sys.Host } {
+        reads("# @okDec @badDecWithColon:\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @okDec false true undefined\n  @badDecWithColon: true true undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, warnings on decorator-like comments with trailing text, should NOT have stray text for `# @dec # this is ok` (post comment)" {
+    provide { std.sys.Host } {
+        reads("# @dec # this is ok\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec false true undefined\nsame")
+    }
+}
+
+test "decorators: decorator parsing, warnings on decorator-like comments with trailing text, should parse both decorators in `# @dec1 extra @dec2 extra` with stray text on each" {
+    provide { std.sys.Host } {
+        reads("# @dec1 extra @dec2 extra\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec1 false true \"extra\"\n  @dec2 false true \"extra\"")
+    }
+}
+
+test "decorators: decorator parsing, warnings on decorator-like comments with trailing text, should attach stray text to decorator" {
+    provide { std.sys.Host } {
+        reads("# @dec1 extra\nVAL=", "1 0 0\nVAL - undefined \"\" -\n  @dec1 false true \"extra\"")
+    }
+}
+
+test "general: supports \\r\\n style newlines" {
+    provide { std.sys.Host } {
+        reads("FOO=foo\r\nBAR=bar\r\n", "2 0 0\nFOO \"foo\" \"foo\" \"\" 4 7\nBAR \"bar\" \"bar\" \"\" 13 16")
+    }
+}
+
+test "general: treats whitespace-only lines as blank lines" {
+    provide { std.sys.Host } {
+        reads("FOO=foo\n   \nBAR=bar\n\t \nBAZ=baz\n", "5 0 0\nFOO \"foo\" \"foo\" \"\" 4 7\nBAR \"bar\" \"bar\" \"\" 16 19\nBAZ \"baz\" \"baz\" \"\" 27 30")
+    }
+}
+
+test "general: parses a whitespace-only line into a ParsedEnvSpecBlankLine" {
+    provide { std.sys.Host } {
+        reads("FOO=foo\n  \t \nBAR=bar\n", "3 0 0\nFOO \"foo\" \"foo\" \"\" 4 7\nBAR \"bar\" \"bar\" \"\" 17 20")
+    }
+}
+
+test "general: handles a trailing whitespace-only line with no final newline" {
+    provide { std.sys.Host } {
+        reads("FOO=foo\nBAR=bar\n   ", "3 0 0\nFOO \"foo\" \"foo\" \"\" 4 7\nBAR \"bar\" \"bar\" \"\" 12 15")
+    }
+}
+
+test "general: parses a trailing whitespace-only line (no newline) into a ParsedEnvSpecBlankLine" {
+    provide { std.sys.Host } {
+        reads("FOO=foo\n  \t", "2 0 0\nFOO \"foo\" \"foo\" \"\" 4 7")
+    }
+}
+
+test "general: handles consecutive, leading, and CRLF whitespace-only lines" {
+    provide { std.sys.Host } {
+        reads("  \n\t\nFOO=foo\n   \n  \nBAR=bar\r\n \r\nBAZ=baz\n", "8 0 0\nFOO \"foo\" \"foo\" \"\" 9 12\nBAR \"bar\" \"bar\" \"\" 24 27\nBAZ \"baz\" \"baz\" \"\" 36 39")
+    }
+}
+
+test "general: allows a whitespace-only line directly after a comment line" {
+    provide { std.sys.Host } {
+        reads("# a comment\n   \nFOO=foo\n", "2 1 0\nFOO \"foo\" \"foo\" \"\" 20 23")
+    }
+}
+
+test "general: allows a whitespace-only line directly after a decorator comment" {
+    provide { std.sys.Host } {
+        reads("# @required\n   \nFOO=foo\n", "2 1 0\n  @required false true undefined\nFOO \"foo\" \"foo\" \"\" 20 23")
+    }
+}
+
+test "general: preserves a blank line inside a triple-double-quoted multi-line string" {
+    provide { std.sys.Host } {
+        reads("FOO=\"\"\"\nline1\n\nline2\n\"\"\"\nBAR=bar\n", "2 0 0\nFOO \"\\nline1\\n\\nline2\\n\" \"\\nline1\\n\\nline2\\n\" \"\" 4 24\nBAR \"bar\" \"bar\" \"\" 29 32")
+    }
+}
+
+test "general: preserves a whitespace-only line inside a triple-double-quoted multi-line string" {
+    provide { std.sys.Host } {
+        reads("FOO=\"\"\"\nline1\n   \nline2\n\"\"\"\n", "1 0 0\nFOO \"\\nline1\\n   \\nline2\\n\" \"\\nline1\\n   \\nline2\\n\" \"\" 4 27")
+    }
+}
+
+test "general: preserves a whitespace-only line inside a triple-backtick multi-line string" {
+    provide { std.sys.Host } {
+        reads("FOO=```\nline1\n\t \nline2\n```\n", "1 0 0\nFOO \"\\nline1\\n\\t \\nline2\\n\" \"\\nline1\\n\\t \\nline2\\n\" \"\" 4 26")
+    }
+}
+
+test "general: preserves a whitespace-only line inside a single-double-quoted multi-line string" {
+    provide { std.sys.Host } {
+        reads("FOO=\"line1\n  \nline2\"\n", "1 0 0\nFOO \"line1\\n  \\nline2\" \"line1\\n  \\nline2\" \"\" 4 20")
+    }
+}
+
+test "general: preserves trailing whitespace on lines inside a multi-line string" {
+    provide { std.sys.Host } {
+        reads("FOO=\"\"\"\nline1   \nline2\t\n\"\"\"\n", "1 0 0\nFOO \"\\nline1   \\nline2\\t\\n\" \"\\nline1   \\nline2\\t\\n\" \"\" 4 27")
+    }
+}
+
+test "general: excludes commented-out config items from item descriptions" {
+    provide { std.sys.Host } {
+        reads("# real description\n# ITEM=secret-prod-value\n#ITEM2=no-space\n# export ITEM3 = with-export\n## ITEM4=double-commented\n# # ITEM5=spaced-double-commented\n#  #   # ITEM6=many-hashes\n# ITEM7 = spaced-equals\n# mentions ITEM=value mid-line\nITEM=dev-value", "1 0 0\nITEM \"dev-value\" \"dev-value\" \"real description\\nmentions ITEM=value mid-line\" 236 245\nsame")
+    }
+}
+
+test "general: skips the rest of the description after a commented-out multi-line value" {
+    provide { std.sys.Host } {
+        reads("# before\n# VAL=\"\"\"\n#   secret\n#   more secret\n# \"\"\"\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 64 67\nsame")
+        reads("# before\n# VAL=```\n# secret\n# ```\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 46 49\nsame")
+        reads("# before\n# VAL=\"secret\n# more secret\"\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 50 53\nsame")
+        reads("# before\n# VAL='secret\n# more secret'\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 50 53\nsame")
+        reads("# before\n# VAL={\n#   key=secret,\n# }\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 49 52\nsame")
+        reads("# before\n# VAL=[\n#   secret,\n# ]\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 45 48\nsame")
+        reads("# before\n# VAL=fn(\n#   \"secret\",\n#   key={ a=secret },\n# )\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 71 74\nsame")
+        reads("# before\n# # VAL=\"\"\"\n# # secret\n# # \"\"\"\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 52 55\nsame")
+        reads("# before\n# VAL=[$${REF},\n#   secret,\n# ]\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 52 55\nsame")
+        reads("# before\n# VAL=[ # ]\n#   secret,\n# ]\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 49 52\nsame")
+        reads("# before\n# VAL=[\"x\"# ]\n#   , \"secret\"\n# ]\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 54 57\nsame")
+        reads("# before\n# VAL=[[a]# ]\n#   , secret\n# ]\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 52 55\nsame")
+        reads("# before\n# VAL={\n#   # }\n#   key=secret\n# }\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 56 59\nsame")
+        reads("# before\n# VAL=fn(a}b,\n#   secret\n# )\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\" 50 53\nsame")
+    }
+}
+
+test "general: does not treat quotes inside unquoted commented-out values as multi-line" {
+    provide { std.sys.Host } {
+        reads("# NAME=it's\n# real description\nNAME=foo", "1 0 0\nNAME \"foo\" \"foo\" \"real description\" 36 39\nsame")
+    }
+}
+
+test "general: keeps later description lines when a commented-out value closes on the same line" {
+    provide { std.sys.Host } {
+        reads("# before\n# VAL=\"x\"\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\\nafter\" 31 34\nsame")
+        reads("# before\n# VAL=[a, b]\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\\nafter\" 34 37\nsame")
+        reads("# before\n# VAL={ a=1 }\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\\nafter\" 35 38\nsame")
+        reads("# before\n# VAL=fn(a, \"b\")\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\\nafter\" 38 41\nsame")
+        reads("# before\n# VAL=plain # with comment\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\\nafter\" 48 51\nsame")
+    }
+}
+
+test "general: keeps later description lines when a commented-out value after spaced equals closes on the same line" {
+    provide { std.sys.Host } {
+        reads("# before\n# VAL = \"x\"\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\\nafter\" 33 36\nsame")
+        reads("# before\n# VAL = [a, b]\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\\nafter\" 36 39\nsame")
+        reads("# before\n# VAL = { a=1 }\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\\nafter\" 37 40\nsame")
+        reads("# before\n# VAL = fn(a, \"b\")\n# after\nVAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"before\\nafter\" 40 43\nsame")
+    }
+}
+
+test "general: still applies decorators after an unclosed commented-out value" {
+    provide { std.sys.Host } {
+        reads("# before\n# FOO=fn(...\n# after\n# @required @sensitive\nFOO=foo", "1 0 0\nFOO \"foo\" \"foo\" \"before\" 57 60\n  @required false true undefined\n  @sensitive false true undefined\nsame")
+    }
+}
+
+test "locations: node locations, are offsets into the input when it uses \\r\\n" {
+    provide { std.sys.Host } {
+        reads("# header comment\r\n# @defaultRequired=false\r\n\r\n# a comment\r\n# @type=string(minLength=2) @sensitive\r\nFOO=foo # trailing comment\r\nBAR=\"multi\r\nline\"\r\nBAZ=concat(one, \"two\")\r\n", "4 1 0\n  @defaultRequired=false false false undefined\nFOO \"foo\" \"foo\" \"a comment\" 103 107\n  @type=string(minLength=2) false string{minLength: 2} undefined\n  @sensitive false true undefined\nBAR \"multi\\nline\" \"multi\\nline\" \"\" 131 144\nBAZ concat[\"one\", \"two\"] \"onetwo\" \"\" 150 168")
+    }
+}
+
+test "locations: node locations, point at decorators when the input uses \\r\\n" {
+    provide { std.sys.Host } {
+        reads("# header comment\r\n# @defaultRequired=false\r\n\r\n# a comment\r\n# @type=string(minLength=2) @sensitive\r\nFOO=foo # trailing comment\r\nBAR=\"multi\r\nline\"\r\nBAZ=concat(one, \"two\")\r\n", "4 1 0\n  @defaultRequired=false false false undefined\nFOO \"foo\" \"foo\" \"a comment\" 103 107\n  @type=string(minLength=2) false string{minLength: 2} undefined\n  @sensitive false true undefined\nBAR \"multi\\nline\" \"multi\\nline\" \"\" 131 144\nBAZ concat[\"one\", \"two\"] \"onetwo\" \"\" 150 168")
+    }
+}
+
+test "locations: node locations, only differ from the \\n version by the \\r characters before them" {
+    provide { std.sys.Host } {
+        reads("# header comment\n# @defaultRequired=false\n\n# a comment\n# @type=string(minLength=2) @sensitive\nFOO=foo # trailing comment\nBAR=\"multi\nline\"\nBAZ=concat(one, \"two\")\n", "4 1 0\n  @defaultRequired=false false false undefined\nFOO \"foo\" \"foo\" \"a comment\" 98 102\n  @type=string(minLength=2) false string{minLength: 2} undefined\n  @sensitive false true undefined\nBAR \"multi\\nline\" \"multi\\nline\" \"\" 125 137\nBAZ concat[\"one\", \"two\"] \"onetwo\" \"\" 142 160")
+        reads("# header comment\r\n# @defaultRequired=false\r\n\r\n# a comment\r\n# @type=string(minLength=2) @sensitive\r\nFOO=foo # trailing comment\r\nBAR=\"multi\r\nline\"\r\nBAZ=concat(one, \"two\")\r\n", "4 1 0\n  @defaultRequired=false false false undefined\nFOO \"foo\" \"foo\" \"a comment\" 103 107\n  @type=string(minLength=2) false string{minLength: 2} undefined\n  @sensitive false true undefined\nBAR \"multi\\nline\" \"multi\\nline\" \"\" 131 144\nBAZ concat[\"one\", \"two\"] \"onetwo\" \"\" 150 168")
+    }
+}
+
+test "locations: node locations, do not change the parsed values" {
+    provide { std.sys.Host } {
+        reads("# header comment\r\n# @defaultRequired=false\r\n\r\n# a comment\r\n# @type=string(minLength=2) @sensitive\r\nFOO=foo # trailing comment\r\nBAR=\"multi\r\nline\"\r\nBAZ=concat(one, \"two\")\r\n", "4 1 0\n  @defaultRequired=false false false undefined\nFOO \"foo\" \"foo\" \"a comment\" 103 107\n  @type=string(minLength=2) false string{minLength: 2} undefined\n  @sensitive false true undefined\nBAR \"multi\\nline\" \"multi\\nline\" \"\" 131 144\nBAZ concat[\"one\", \"two\"] \"onetwo\" \"\" 150 168")
+        reads("# header comment\n# @defaultRequired=false\n\n# a comment\n# @type=string(minLength=2) @sensitive\nFOO=foo # trailing comment\nBAR=\"multi\nline\"\nBAZ=concat(one, \"two\")\n", "4 1 0\n  @defaultRequired=false false false undefined\nFOO \"foo\" \"foo\" \"a comment\" 98 102\n  @type=string(minLength=2) false string{minLength: 2} undefined\n  @sensitive false true undefined\nBAR \"multi\\nline\" \"multi\\nline\" \"\" 125 137\nBAZ concat[\"one\", \"two\"] \"onetwo\" \"\" 142 160")
+    }
+}
+
+test "locations: node locations, are unchanged when the input uses \\n" {
+    provide { std.sys.Host } {
+        reads("FOO=foo\nBAR=bar\n", "2 0 0\nFOO \"foo\" \"foo\" \"\" 4 7\nBAR \"bar\" \"bar\" \"\" 12 15")
+    }
+}
+
+test "locations: node locations, are correct for mixed line endings" {
+    provide { std.sys.Host } {
+        reads("FOO=foo\r\nBAR=bar\nBAZ=baz\r\n", "3 0 0\nFOO \"foo\" \"foo\" \"\" 4 7\nBAR \"bar\" \"bar\" \"\" 13 16\nBAZ \"baz\" \"baz\" \"\" 21 24")
+    }
+}
+
+test "locations: syntax error locations, are offsets into the input when it uses \\r\\n" {
+    provide { std.sys.Host } {
+        reads("A=1\nB=2\n@oops\n", "8 9 Expected \"#\", \"\\n\", \"export \", [ \\t], [a-zA-Z_], or end of input but \"@\" found.")
+        reads("A=1\r\nB=2\r\n@oops\r\n", "10 11 Expected \"#\", \"\\n\", \"export \", [ \\t], [a-zA-Z_], or end of input but \"@\" found.")
+    }
+}
+
+test "locations: syntax error locations, have the right start and end offsets for an error at the end of the input" {
+    provide { std.sys.Host } {
+        reads("A=1\nB=2\n# @type=", "16 16 Expected \"[\", \"{\", [\"], ['], [^# \\n], [`], or [a-zA-Z] but end of input found.")
+        reads("A=1\r\nB=2\r\n# @type=", "18 18 Expected \"[\", \"{\", [\"], ['], [^# \\n], [`], or [a-zA-Z] but end of input found.")
+    }
+}
+
+test "locations: syntax error locations, have the right start and end offsets for an error after a trailing line break" {
+    provide { std.sys.Host } {
+        reads("A=1\n# @a(\n", "10 10 Expected \"#\" or [ \\t] but end of input found.")
+        reads("A=1\r\n# @a(\r\n", "12 12 Expected \"#\" or [ \\t] but end of input found.")
+    }
+}
+
+test "locations: syntax error locations, have the right start and end offsets for an error spanning a line break" {
+    provide { std.sys.Host } {
+        reads("A=1\n# @type=\nB=2\n", "12 13 Expected \"[\", \"{\", [\"], ['], [^# \\n], [`], or [a-zA-Z] but \"\\n\" found.")
+        reads("A=1\r\n# @type=\r\nB=2\r\n", "13 15 Expected \"[\", \"{\", [\"], ['], [^# \\n], [`], or [a-zA-Z] but \"\\n\" found.")
+    }
+}
+
+test "locations: syntax error locations, point at the end of the input when the error is at the end of a \\r\\n input" {
+    provide { std.sys.Host } {
+        reads("A=1\r\nB=2\r\n# @type=", "18 18 Expected \"[\", \"{\", [\"], ['], [^# \\n], [`], or [a-zA-Z] but end of input found.")
+    }
+}
+
+test "stringify: re-stringification, item value unquoted" {
+    provide { std.sys.Host } {
+        reads("VAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"\" 4 7\nsame")
+    }
+}
+
+test "stringify: re-stringification, item value with quotes" {
+    provide { std.sys.Host } {
+        reads("VAL=\"asdf asdf\"", "1 0 0\nVAL \"asdf asdf\" \"asdf asdf\" \"\" 4 15\nsame")
+    }
+}
+
+test "stringify: re-stringification, item value with escaped quotes" {
+    provide { std.sys.Host } {
+        reads("VAL=`asdf \\`asdf`", "1 0 0\nVAL \"asdf `asdf\" \"asdf `asdf\" \"\" 4 17\nsame")
+    }
+}
+
+test "stringify: re-stringification, item value is function call" {
+    provide { std.sys.Host } {
+        reads("VAL=fnCall(\"val1\", \"val2\")", "1 0 0\nVAL fnCall[\"val1\", \"val2\"] undefined \"\" 4 26\nsame")
+    }
+}
+
+test "stringify: re-stringification, empty comment" {
+    provide { std.sys.Host } {
+        reads("#", "1 1 0\nsame")
+    }
+}
+
+test "stringify: re-stringification, empty comment with space" {
+    provide { std.sys.Host } {
+        reads("# ", "1 1 0\nsame")
+    }
+}
+
+test "stringify: re-stringification, empty comment with multiple spaces" {
+    provide { std.sys.Host } {
+        reads("#    ", "1 1 0\nsame")
+    }
+}
+
+test "stringify: re-stringification, comment leading spacing" {
+    provide { std.sys.Host } {
+        reads("#     asdf", "1 1 0\nsame")
+    }
+}
+
+test "stringify: re-stringification, comment trailing spacing" {
+    provide { std.sys.Host } {
+        reads("# asdf   ", "1 1 0\nsame")
+    }
+}
+
+test "stringify: re-stringification, divider w/o space" {
+    provide { std.sys.Host } {
+        reads("#---", "1 0 0\nsame")
+    }
+}
+
+test "stringify: re-stringification, divider w/ space" {
+    provide { std.sys.Host } {
+        reads("# ---", "1 0 0\nsame")
+    }
+}
+
+test "stringify: re-stringification, divider w/ text" {
+    provide { std.sys.Host } {
+        reads("# ------- asdkfjasdkfj -----", "1 0 0\nsame")
+    }
+}
+
+test "stringify: re-stringification, full example" {
+    provide { std.sys.Host } {
+        reads("\n\n# this is a header\n#    more header text\n# @defaultRequired=true @another # asdfasd\n# @import(../../.env)\n# -------\n\nVAL1=foo\n\n# hello\n# @required @foo=1 @bar=fn(1, 2)\n# @decorator=foo # post-comment\nVAL2=bar\n\n# -------\nVAL3=fnCall(\"val1\", \"val2\")", "10 1 0\n  @defaultRequired=true false true undefined\n  @another false true undefined\n  @import(../../.env) false ()[\"../../.env\"] undefined\nVAL1 \"foo\" undefined \"\" 124 127\nVAL2 \"bar\" undefined \"hello\" 207 210\n  @required false true undefined\n  @foo=1 false 1 undefined\n  @bar=fn(1, 2) false fn[1, 2] undefined\n  @decorator=foo false \"foo\" undefined\nVAL3 fnCall[\"val1\", \"val2\"] undefined \"\" 227 249\nsame")
+    }
+}
+
+test "header: header block parsing, header with divider still works" {
+    provide { std.sys.Host } {
+        reads("# header text\n# @defaultRequired\n# ---\nVAL=foo", "2 1 0\n  @defaultRequired false true undefined\nVAL \"foo\" \"foo\" \"\" 43 46\nsame")
+    }
+}
+
+test "header: header block parsing, header without divider is now recognized" {
+    provide { std.sys.Host } {
+        reads("# header text\n# @defaultRequired\n\nVAL=foo", "2 1 0\n  @defaultRequired false true undefined\nVAL \"foo\" \"foo\" \"\" 38 41")
+    }
+}
+
+test "header: header block parsing, multiple comment blocks before first item are all treated as header" {
+    provide { std.sys.Host } {
+        reads("# first block\n# @import(../.env)\n\n# second block\n# @defaultRequired\n\nVAL=foo", "3 2 0\n  @import(../.env) false ()[\"../.env\"] undefined\n  @defaultRequired false true undefined\nVAL \"foo\" \"foo\" \"\" 73 76")
+    }
+}
+
+test "header: header block parsing, header property returns the last header block" {
+    provide { std.sys.Host } {
+        reads("# first block\n\n# second block\n# @defaultRequired\n\nVAL=foo", "3 2 0\n  @defaultRequired false true undefined\nVAL \"foo\" \"foo\" \"\" 54 57")
+    }
+}
+
+test "header: header block parsing, blank lines before header are fine" {
+    provide { std.sys.Host } {
+        reads("\n# header text\n# @defaultRequired\n\nVAL=foo", "3 1 0\n  @defaultRequired false true undefined\nVAL \"foo\" \"foo\" \"\" 39 42")
+    }
+}
+
+test "header: header block parsing, no header when file starts with config item" {
+    provide { std.sys.Host } {
+        reads("VAL=foo", "1 0 0\nVAL \"foo\" \"foo\" \"\" 4 7\nsame")
+    }
+}
+
+test "header: header block parsing, divider between header blocks still works" {
+    provide { std.sys.Host } {
+        reads("# first block\n# @import(../.env)\n# ---\n# second block\n# @defaultRequired\n# ---\nVAL=foo", "3 2 0\n  @import(../.env) false ()[\"../.env\"] undefined\n  @defaultRequired false true undefined\nVAL \"foo\" \"foo\" \"\" 83 86\nsame")
+    }
+}
+
+test "header: orphan comment blocks, identifies orphan comment blocks (not header, not attached to items)" {
+    provide { std.sys.Host } {
+        reads("# header\n# ---\n\nVAL1=foo\n\n# orphan comment block\n# @required\n\nVAL2=bar", "6 1 1\nVAL1 \"foo\" \"foo\" \"\" 21 24\nVAL2 \"bar\" \"bar\" \"\" 67 70")
+    }
+}
+
+test "header: orphan comment blocks, no orphan blocks when all comments are in header or attached to items" {
+    provide { std.sys.Host } {
+        reads("# header\n# ---\n\n# attached to item\n# @required\nVAL=foo", "3 1 0\nVAL \"foo\" \"foo\" \"attached to item\" 51 54\n  @required false true undefined\nsame")
+    }
+}
+
+test "header: orphan comment blocks, comment blocks without decorators are still orphans" {
+    provide { std.sys.Host } {
+        reads("# header\n# ---\n\nVAL1=foo\n\n# section separator comment\n\nVAL2=bar", "6 1 1\nVAL1 \"foo\" \"foo\" \"\" 21 24\nVAL2 \"bar\" \"bar\" \"\" 60 63")
+    }
+}
+

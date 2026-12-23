@@ -1,0 +1,242 @@
+/// The file as JSON, exactly like `JSON.stringify` writes what the original gives.
+namespace envspec
+
+priv struct Writer {
+    out: str
+    text: str
+    breaks: Vec<u32>
+    places: Places
+}
+
+/// Everything in the file as JSON, with places in the text that was given.
+pub fn File.to_json(f: File) -> str {
+    let w = Writer { out: "", text: f.text.clone(), breaks: f.breaks.clone(), places: f.places() }
+    w.out.push("{\"contents\":[")
+    for i in 0..f.contents.len() {
+        if i > 0 { w.out.push(",") }
+        match f.contents[i] {
+            .Item(item) => w.item(item),
+            .Block(b) => w.block(b),
+            .Divider(d) => w.divider(d),
+            .Blank(span) => {
+                w.out.push("{\"data\":{")
+                w.span(span, false)
+                w.out.push("}}")
+            },
+        }
+    }
+    w.out.push("]}")
+    w.out.clone()
+}
+
+fn push_quoted(mut out: str, text: str) {
+    out.push("\"")
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 32 && b != '"' && b != '\\' { continue }
+        out.push(text[from..i])
+        from = i + 1
+        match b {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            8 => out.push("\\b"),
+            12 => out.push("\\f"),
+            _ => out.push("\\u00${hex(b.to_u32(), 2, "0123456789abcdef")}"),
+        }
+    }
+    out.push(text[from..])
+    out.push("\"")
+}
+
+fn hex(code: u32, width: u64, digits: str) -> str {
+    let out = ""
+    let shift: u32 = 24
+    while true {
+        shift -= 4
+        let digit = ((code >> shift) & 15).to_u64()
+        if digit > 0 || !out.is_empty() || (shift / 4).to_u64() < width || shift == 0 { out.push(digits[digit..digit + 1]) }
+        if shift == 0 { break }
+    }
+    out
+}
+
+priv fn Writer.key(mut w: Writer, name: str, text: str) {
+    w.out.push("\"$name\":")
+    push_quoted(mut w.out, text)
+}
+
+priv fn Writer.span(mut w: Writer, span: Option<Span>, more: bool) {
+    let .Some(s) = span else { return }
+    if more { w.out.push(",") }
+    w.out.push("\"_location\":{\"start\":")
+    w.place(s.start)
+    w.out.push(",\"end\":")
+    w.place(s.end)
+    w.out.push("}")
+}
+
+priv fn Writer.place(mut w: Writer, at: u32) {
+    let p = w.places.find(w.text, at.to_u64())
+    p.offset += breaks_before(w.breaks, at.to_u64())
+    w.out.push("{\"offset\":${p.offset},\"line\":${p.line},\"column\":${p.column}}")
+}
+
+priv fn Writer.scalar(mut w: Writer, s: Static) {
+    if s.value is .Text(t) { push_quoted(mut w.out, t) } else { s.push_plain(mut w.out) }
+}
+
+priv fn Writer.text_static(mut w: Writer, s: Static) {
+    w.out.push("{\"data\":{")
+    if s.raw is .Some(raw) {
+        if s.quote != .None && s.span is .Some(_) {
+            w.key("quote", s.quote.text())
+            w.out.push(if s.many_lines { ",\"isMultiLine\":true," } else { "," })
+        }
+        w.key("rawValue", raw)
+        if s.quote != .None && s.span is .None {
+            w.out.push(",")
+            w.key("quote", s.quote.text())
+        }
+        if s.piece { w.out.push(",\"skipTrim\":true") }
+        w.span(s.span, true)
+    } else {
+        w.out.push("\"rawValue\":true,\"isImplicit\":true")
+    }
+    w.out.push("}")
+    if !(s.value is .Undefined) {
+        w.out.push(",\"value\":")
+        w.scalar(s)
+    }
+    w.out.push("}")
+}
+
+priv fn Writer.list(mut w: Writer, l: List) {
+    w.out.push("{\"data\":{\"values\":[")
+    for i in 0..l.values.len() {
+        if i > 0 { w.out.push(",") }
+        if l.values[i].key is .Some(key) {
+            w.out.push("{\"data\":{")
+            w.key("key", key)
+            w.out.push(",\"val\":")
+            w.value(l.values[i].value)
+            w.out.push("}}")
+        } else {
+            w.value(l.values[i].value)
+        }
+    }
+    w.out.push("]")
+    w.span(l.span, true)
+    w.out.push("}}")
+}
+
+priv fn Writer.value(mut w: Writer, v: Value) {
+    match v {
+        .Static(s) => w.text_static(s),
+        .Call(c) => {
+            w.out.push("{\"data\":{")
+            w.key("name", c.name)
+            w.out.push(",\"args\":")
+            w.list(c.args)
+            w.span(c.span, true)
+            w.out.push("}}")
+        },
+        .Args(l) | .Object(l) | .Array(l) => w.list(l),
+    }
+}
+
+priv fn Writer.maybe_value(mut w: Writer, v: Option<Value>) {
+    if v is .Some(value) { w.value(value) } else { w.out.push("null") }
+}
+
+priv fn Writer.divider(mut w: Writer, d: Divider) {
+    w.out.push("{\"data\":{")
+    w.key("contents", d.contents)
+    w.out.push(",")
+    w.key("leadingSpace", d.space)
+    w.span(d.span, true)
+    w.out.push("}}")
+}
+
+priv fn Writer.comment(mut w: Writer, c: Comment) {
+    match c {
+        .Text(t) => {
+            w.out.push("{\"data\":{")
+            w.key("contents", t.contents)
+            w.out.push(",")
+            w.key("leadingSpace", t.space)
+            w.span(t.span, true)
+            w.out.push("}}")
+        },
+        .Decorators(d) => {
+            w.out.push("{\"data\":{\"decorators\":[")
+            for i in 0..d.decorators.len() {
+                if i > 0 { w.out.push(",") }
+                w.decorator(d.decorators[i])
+            }
+            w.out.push("],")
+            w.key("leadingSpace", d.space)
+            w.out.push(",\"postComment\":")
+            if d.after is .Some(a) { push_quoted(mut w.out, a) } else { w.out.push("null") }
+            w.span(d.span, true)
+            w.out.push("}}")
+        },
+    }
+}
+
+priv fn Writer.decorator(mut w: Writer, d: Decorator) {
+    w.out.push("{\"data\":{")
+    w.key("name", d.name)
+    w.out.push(",\"value\":")
+    w.maybe_value(d.written)
+    w.out.push(",\"isBareFnCall\":${if d.written is .None { "null" } else if d.bare_call { "true" } else { "false" }}")
+    w.span(d.span, true)
+    if d.stray is .Some(s) {
+        w.out.push(",")
+        w.key("strayText", s)
+    }
+    w.out.push("},\"value\":")
+    w.maybe_value(d.value())
+    w.out.push("}")
+}
+
+priv fn Writer.comments(mut w: Writer, comments: Vec<Comment>) {
+    w.out.push("[")
+    for i in 0..comments.len() {
+        if i > 0 { w.out.push(",") }
+        w.comment(comments[i])
+    }
+    w.out.push("]")
+}
+
+priv fn Writer.block(mut w: Writer, b: CommentBlock) {
+    w.out.push("{\"data\":{\"comments\":")
+    w.comments(b.comments)
+    if b.divider is .Some(d) {
+        w.out.push(",\"divider\":")
+        w.divider(d)
+    }
+    w.span(b.span, true)
+    w.out.push("}}")
+}
+
+priv fn Writer.item(mut w: Writer, item: ConfigItem) {
+    w.out.push("{\"data\":{")
+    w.key("key", item.key)
+    w.out.push(",\"preComments\":")
+    w.comments(item.before)
+    w.out.push(",\"postComment\":")
+    if item.after is .Some(c) { w.comment(c) } else { w.out.push("null") }
+    w.out.push(",\"value\":")
+    w.maybe_value(item.written)
+    w.span(item.span, true)
+    w.out.push("}")
+    if item.value() is .Some(v) {
+        w.out.push(",\"value\":")
+        w.value(v)
+    }
+    w.out.push("}")
+}

@@ -1,0 +1,523 @@
+/// What an env-spec file is made of, and how that is written back.
+namespace envspec
+
+/// Where something is in the text that was read, in bytes. Every `\r\n` counts as one there; see
+/// `File.place` for places in the original text.
+@derive(Copy, Eq)
+pub struct Span {
+    pub start: u32
+    pub end: u32
+}
+
+pub struct File {
+    pub contents: Vec<Node>
+    /// The text, with every `\r\n` as `\n`.
+    pub text: str
+    /// Where in `text` a line break was `\r\n`.
+    breaks: Vec<u32>
+}
+
+pub enum Node { Item(ConfigItem), Block(CommentBlock), Divider(Divider), Blank(Option<Span>) }
+
+pub struct ConfigItem {
+    pub key: str
+    /// The value as it was written.
+    pub written: Option<Value>
+    /// The value with everything that has a `$` expanded, when that makes a difference.
+    expanded: Option<Value>
+    pub before: Vec<Comment>
+    /// The comment on the same line.
+    pub after: Option<Comment>
+    pub span: Option<Span>
+}
+
+pub struct CommentBlock {
+    pub comments: Vec<Comment>
+    pub divider: Option<Divider>
+    pub span: Option<Span>
+}
+
+pub struct Divider {
+    pub contents: str
+    pub space: str
+    pub span: Option<Span>
+}
+
+pub enum Comment { Text(TextComment), Decorators(DecoratorComment) }
+
+pub struct TextComment {
+    pub contents: str
+    pub space: str
+    pub span: Option<Span>
+}
+
+pub struct DecoratorComment {
+    pub decorators: Vec<Decorator>
+    pub space: str
+    /// The comment after the decorators, with its `#`.
+    pub after: Option<str>
+    pub span: Option<Span>
+}
+
+pub struct Decorator {
+    pub name: str
+    /// The value as it was written. Nothing means that it is just switched on.
+    pub written: Option<Value>
+    expanded: Option<Value>
+    /// Whether it looks like `@name(...)`, without a `=`.
+    pub bare_call: bool
+    /// Text after it that doesn't belong there.
+    pub stray: Option<str>
+    pub span: Option<Span>
+}
+
+pub enum Value {
+    Static(Static),
+    Call(Call),
+    /// What is in the brackets of a decorator that looks like `@name(...)`.
+    Args(List),
+    Object(List),
+    Array(List),
+}
+
+pub struct Call {
+    pub name: str
+    pub args: List
+    pub span: Option<Span>
+}
+
+pub struct List {
+    pub values: Vec<Entry>
+    pub span: Option<Span>
+}
+
+/// One value in brackets. It has a key when it was written as `key=value`.
+pub struct Entry {
+    pub key: Option<str>
+    pub value: Value
+}
+
+pub struct Static {
+    /// The text as it was written, with its quotes. Nothing for a decorator without a value.
+    pub raw: Option<str>
+    pub quote: Quote
+    pub value: Scalar
+    /// Whether this is a piece of a text with a `$`, so that spaces around it count.
+    piece: bool
+    many_lines: bool
+    pub span: Option<Span>
+}
+
+pub enum Scalar { Undefined, Bool(bool), Number(f64), Text(str) }
+
+@derive(Copy, Eq)
+pub enum Quote { None, Single, Double, Backtick, TripleDouble, TripleBacktick }
+
+pub fn Quote.text(q: Quote) -> str {
+    match q {
+        .None => "",
+        .Single => "'",
+        .Double => "\"",
+        .Backtick => "`",
+        .TripleDouble => "\"\"\"",
+        .TripleBacktick => "```",
+    }
+}
+
+/// The value of `raw`, which has these quotes around it.
+fn Static.new(move raw: str, quote: Quote, piece: bool, many_lines: bool, span: Option<Span>) -> Static {
+    let value: Scalar = if quote != .None {
+        let mark = quote.text()
+        let inner = raw[mark.len()..raw.len() - mark.len()].clone()
+        let one = mark[0..1]
+        if inner.contains("\\") { inner = inner.replace("\\$one", one).clone() }
+        .Text(inner)
+    } else if piece {
+        coerce(raw.clone())
+    } else {
+        let (from, to) = trimmed(raw)
+        if from == to { .Undefined } else { coerce(raw[from..to].clone()) }
+    }
+    Static { raw: .Some(raw), quote, value, piece, many_lines, span }
+}
+
+/// What a decorator without a value has.
+fn Static.implied() -> Static { Static { raw: .None, quote: .None, value: .Bool(true), piece: false, many_lines: false, span: .None } }
+
+/// The value with `\$` as `$`, and `\n` as a line break where that counts.
+pub fn Static.unescaped(s: Static) -> Scalar {
+    let .Text(text) = s.value else { return s.value.clone() }
+    if !text.contains("\\") { return s.value.clone() }
+    let out = if s.quote != .Single { text.replace("\\$", "$") } else { text.clone() }
+    if s.quote == .Double || s.quote == .Backtick { out = out.replace("\\n", "\n") }
+    .Text(out)
+}
+
+/// The scalar as JavaScript writes it, for one that comes from `raw`.
+fn Static.push_plain(s: Static, mut out: str) {
+    match s.value {
+        .Undefined => out.push("undefined"),
+        .Bool(b) => out.push(if b { "true" } else { "false" }),
+        .Text(t) => out.push(t),
+        // It is only a number when it is written like JavaScript writes it.
+        .Number(_) => if s.raw is .Some(raw) {
+            let (from, to) = trimmed(raw)
+            out.push(raw[from..to])
+        },
+    }
+}
+
+pub fn Static.push_text(s: Static, mut out: str) {
+    if s.quote == .None { return s.push_plain(mut out) }
+    let quote = s.quote.text()
+    out.push(quote)
+    if s.value is .Text(t) { out.push(if t.contains(quote) { t.replace(quote, "\\$quote") } else { t }) }
+    out.push(quote)
+}
+
+pub fn List.push_text(l: List, mut out: str, open: str, close: str) {
+    out.push(open)
+    for i in 0..l.values.len() {
+        if i > 0 { out.push(", ") }
+        if l.values[i].key is .Some(key) {
+            out.push(key)
+            out.push("=")
+        }
+        l.values[i].value.push_text(mut out)
+    }
+    out.push(close)
+}
+
+pub fn Value.push_text(v: Value, mut out: str) {
+    match v {
+        .Static(s) => s.push_text(mut out),
+        .Call(c) => {
+            out.push(c.name)
+            c.args.push_text(mut out, "(", ")")
+        },
+        .Args(l) => l.push_text(mut out, "(", ")"),
+        .Object(l) => l.push_text(mut out, "{", "}"),
+        .Array(l) => l.push_text(mut out, "[", "]"),
+    }
+}
+
+/// The value as it can be written in a file.
+pub fn Value.text(v: Value) -> str {
+    let out = ""
+    v.push_text(mut out)
+    out
+}
+
+fn Decorator.new(move name: str, move written: Option<Value>, bare_call: bool, span: Option<Span>) -> Decorator {
+    let expanded: Option<Value> = match written {
+        .Some(v) => expand(v),
+        .None => .Some(.Static(Static.implied())),
+    }
+    Decorator { name, written, expanded, bare_call, stray: .None, span }
+}
+
+/// The value, expanded. A decorator without one has `true`.
+pub fn Decorator.value(d: Decorator) -> Option<Value> {
+    if d.expanded is .Some(v) { return .Some(v.clone()) }
+    d.written.clone()
+}
+
+/// The value when it is just one text, number or so.
+pub fn Decorator.scalar(d: Decorator) -> Option<Scalar> {
+    if d.value() is .Some(.Static(s)) { return .Some(s.value) }
+    .None
+}
+
+/// Whether the name has something else than letters, digits and `_`.
+pub fn Decorator.has_bad_name(d: Decorator) -> bool {
+    for i in 0..d.name.len() {
+        let b = d.name.byte(i)
+        if !(is_letter(b) || (i > 0 && (is_digit(b) || b == '_'))) { return true }
+    }
+    d.name.is_empty()
+}
+
+pub fn Decorator.push_text(d: Decorator, mut out: str) {
+    out.push("@")
+    out.push(d.name)
+    let .Some(v) = d.written else { return }
+    if !d.bare_call { out.push("=") }
+    v.push_text(mut out)
+}
+
+pub fn Decorator.text(d: Decorator) -> str {
+    let out = ""
+    d.push_text(mut out)
+    out
+}
+
+pub fn Divider.push_text(d: Divider, mut out: str) {
+    out.push("#")
+    out.push(d.space)
+    out.push(d.contents)
+}
+
+pub fn TextComment.push_text(c: TextComment, mut out: str) {
+    out.push("#")
+    out.push(c.space)
+    out.push(c.contents)
+}
+
+pub fn DecoratorComment.push_text(c: DecoratorComment, mut out: str) {
+    out.push("#")
+    out.push(c.space)
+    for i in 0..c.decorators.len() {
+        if i > 0 { out.push(" ") }
+        c.decorators[i].push_text(mut out)
+    }
+    if c.after is .Some(a) {
+        out.push(" ")
+        out.push(a)
+    }
+}
+
+pub fn Comment.push_text(c: Comment, mut out: str) {
+    match c {
+        .Text(t) => t.push_text(mut out),
+        .Decorators(d) => d.push_text(mut out),
+    }
+}
+
+/// The decorators in these comments, in order. One that is there twice is there twice.
+fn all_decorators(comments: Vec<Comment>) -> Vec<Decorator> {
+    let out: Vec<Decorator> = []
+    for c in comments { if c is .Decorators(d) { for one in d.decorators { out.push(one.clone()) } } }
+    out
+}
+
+/// The last of the decorators with this name.
+fn last_named(list: Vec<Decorator>, name: str) -> Option<Decorator> {
+    for i in 0..list.len() {
+        let d = list[list.len() - 1 - i]
+        if d.name == name { return .Some(d.clone()) }
+    }
+    .None
+}
+
+pub fn CommentBlock.decorators(b: CommentBlock) -> Vec<Decorator> { all_decorators(b.comments) }
+
+pub fn CommentBlock.decorator(b: CommentBlock, name: str) -> Option<Decorator> { last_named(b.decorators(), name) }
+
+pub fn CommentBlock.push_text(b: CommentBlock, mut out: str) {
+    for i in 0..b.comments.len() {
+        if i > 0 { out.push("\n") }
+        b.comments[i].push_text(mut out)
+    }
+    if b.divider is .Some(d) {
+        if !b.comments.is_empty() { out.push("\n") }
+        d.push_text(mut out)
+    }
+}
+
+fn ConfigItem.new(move key: str, move written: Option<Value>, move before: Vec<Comment>, move after: Option<Comment>, span: Option<Span>) -> ConfigItem {
+    let expanded: Option<Value> = if written is .Some(v) { expand(v) } else { .None }
+    ConfigItem { key, written, expanded, before, after, span }
+}
+
+/// The value with every `$NAME`, `${NAME:-other}` and `$(command)` as a call of `ref`, `fallback`,
+/// `exec` and `concat`. Nothing when the item has none.
+pub fn ConfigItem.value(c: ConfigItem) -> Option<Value> {
+    if c.expanded is .Some(v) { return .Some(v.clone()) }
+    c.written.clone()
+}
+
+pub fn ConfigItem.decorators(c: ConfigItem) -> Vec<Decorator> {
+    let out = all_decorators(c.before)
+    if c.after is .Some(.Decorators(d)) { for one in d.decorators { out.push(one.clone()) } }
+    out
+}
+
+pub fn ConfigItem.decorator(c: ConfigItem, name: str) -> Option<Decorator> { last_named(c.decorators(), name) }
+
+/// The comments before the item, without decorators. Items that are commented out often have real
+/// secrets, so those are left out. When one goes on after its line, everything after it is as well.
+pub fn ConfigItem.description(c: ConfigItem) -> str {
+    let out = ""
+    let first = true
+    for comment in c.before {
+        let .Text(t) = comment else { continue }
+        if t.is_disabled_item() {
+            if goes_on(t.contents) { break }
+            continue
+        }
+        if !first { out.push("\n") }
+        first = false
+        out.push(t.contents)
+    }
+    out
+}
+
+pub fn ConfigItem.push_text(c: ConfigItem, mut out: str) {
+    for one in c.before {
+        one.push_text(mut out)
+        out.push("\n")
+    }
+    out.push(c.key)
+    out.push("=")
+    if c.written is .Some(v) { v.push_text(mut out) }
+    if c.after is .Some(a) {
+        out.push(" ")
+        a.push_text(mut out)
+    }
+}
+
+/// How many `#` and spaces there are, and how many bytes an `export` after those takes.
+priv fn disabled_start(text: str) -> (u64, u64) {
+    let at: u64 = 0
+    while at < text.len() {
+        let n: u64 = if text.byte(at) == '#' { 1 } else { space_at(text, at) }
+        if n == 0 { break }
+        at += n
+    }
+    if !text[at..].starts_with("export") { return (at, 0) }
+    let to = at + 6
+    while to < text.len() {
+        let n = space_at(text, to)
+        if n == 0 { break }
+        to += n
+    }
+    (at, if to > at + 6 { to - at } else { 0 })
+}
+
+priv fn starts_item(text: str, from: u64) -> bool {
+    if from >= text.len() || !starts_key(text.byte(from)) { return false }
+    let at = from + 1
+    while at < text.len() && in_key(text.byte(at)) { at += 1 }
+    while at < text.len() {
+        let n = space_at(text, at)
+        if n == 0 { break }
+        at += n
+    }
+    at < text.len() && text.byte(at) == '='
+}
+
+/// Whether this looks like an item that is commented out, such as `# ITEM=value`.
+pub fn TextComment.is_disabled_item(c: TextComment) -> bool {
+    let (at, more) = disabled_start(c.contents)
+    (more > 0 && starts_item(c.contents, at + more)) || starts_item(c.contents, at)
+}
+
+/// Whether the value of an item that is commented out goes on after this line.
+priv fn goes_on(contents: str) -> bool {
+    let (at, more) = disabled_start(contents)
+    let line = contents[at + more..]
+    let .Ok(equals) = (try line.find("=")) else { return false }
+    let rest = line[equals + 1..]
+    let (from, to) = trimmed(rest)
+    let value = rest[from..to]
+    if value.is_empty() { return false }
+    let b = value.byte(0)
+    if b != '"' && b != '\'' && b != '`' && b != '[' && b != '{' {
+        if !starts_key(b) { return false }
+        let i: u64 = 1
+        while i < value.len() && (in_name(value.byte(i)) || value.byte(i) == '-') { i += 1 }
+        if i == value.len() || value.byte(i) != '(' { return false }
+    }
+    let .Ok(contents) = (try read_nodes(line)) else { return true }
+    for node in contents {
+        if node is .Item(item) {
+            return match item.written {
+                .None => true,
+                .Some(.Static(s)) => s.quote == .None,
+                _ => false,
+            }
+        }
+    }
+    true
+}
+
+pub fn Node.push_text(n: Node, mut out: str) {
+    match n {
+        .Item(i) => i.push_text(mut out),
+        .Block(b) => b.push_text(mut out),
+        .Divider(d) => d.push_text(mut out),
+        .Blank(_) => {},
+    }
+}
+
+/// The file as text. Spaces between things are written in one way only.
+pub fn File.to_text(f: File) -> str {
+    let out = std.text.with_capacity(f.text.len() + 16)
+    for i in 0..f.contents.len() {
+        if i > 0 { out.push("\n") }
+        f.contents[i].push_text(mut out)
+    }
+    out
+}
+
+pub fn File.items(f: File) -> Vec<ConfigItem> {
+    let out: Vec<ConfigItem> = []
+    for n in f.contents { if n is .Item(i) { out.push(i.clone()) } }
+    out
+}
+
+/// Where in `contents` the comments before the first item are.
+pub fn File.header_places(f: File) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..f.contents.len() {
+        match f.contents[i] {
+            .Block(_) => out.push(i),
+            .Item(_) => return out,
+            _ => {},
+        }
+    }
+    out
+}
+
+/// The last comments before the first item.
+pub fn File.header(f: File) -> Option<CommentBlock> {
+    let places = f.header_places()
+    if places.is_empty() { return .None }
+    if f.contents[places[places.len() - 1]] is .Block(b) { return .Some(b.clone()) }
+    .None
+}
+
+/// The decorators for the whole file.
+pub fn File.decorators(f: File) -> Vec<Decorator> {
+    let out: Vec<Decorator> = []
+    for i in f.header_places() { if f.contents[i] is .Block(b) { for d in b.decorators() { out.push(d.clone()) } } }
+    out
+}
+
+pub fn File.decorator(f: File, name: str) -> Option<Decorator> { last_named(f.decorators(), name) }
+
+/// Comments after the first item that belong to no item. Decorators do nothing there.
+pub fn File.orphans(f: File) -> Vec<CommentBlock> {
+    let out: Vec<CommentBlock> = []
+    let started = false
+    for n in f.contents {
+        match n {
+            .Item(_) => { started = true },
+            .Block(b) => if started { out.push(b.clone()) },
+            _ => {},
+        }
+    }
+    out
+}
+
+/// The keys with their values where those are just one text, number or so.
+pub fn File.simple(f: File) -> Vec<(str, Scalar)> {
+    let out: Vec<(str, Scalar)> = []
+    for n in f.contents {
+        let .Item(item) = n else { continue }
+        let .Some(.Static(s)) = item.value() else { continue }
+        // JavaScript ignores this one.
+        if item.key == "__proto__" { continue }
+        let value: Scalar = if s.value is .Undefined { .Text("") } else { s.value.clone() }
+        let known = false
+        for i in 0..out.len() {
+            if out[i].0 == item.key {
+                out[i].1 = value.clone()
+                known = true
+                break
+            }
+        }
+        if !known { out.push((item.key.clone(), value)) }
+    }
+    out
+}

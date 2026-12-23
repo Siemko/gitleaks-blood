@@ -12,6 +12,7 @@ priv fn run_program() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sy
     // A closed pipe ends the program quietly.
     std.sys.Process.ignore_sigpipe()
     let args: Vec<Vec<u8>> = [a.view_of().to_vec() for a in std.os.args_bytes()]
+    if !args.is_empty() && args[0] == b"schema".to_vec() { return schema([args[i].clone() for i in 1..args.len()]) }
     let console = Console { level: .Info, color: !is_filled("NO_COLOR") }
     try {
         let command = find_command(mut args)?

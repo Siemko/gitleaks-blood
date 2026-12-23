@@ -1,0 +1,107 @@
+/// What texts without quotes mean.
+namespace envspec
+
+@inline
+fn is_letter(b: u8) -> bool { (b | 0x20) >= 'a' && (b | 0x20) <= 'z' }
+
+@inline
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// What the name of a function or an argument can have after its first letter.
+@inline
+fn in_name(b: u8) -> bool { is_letter(b) || is_digit(b) || b == '_' }
+
+@inline
+fn starts_key(b: u8) -> bool { is_letter(b) || b == '_' }
+
+@inline
+fn in_key(b: u8) -> bool { in_name(b) || b == '.' || b == '-' }
+
+/// How many bytes the space here takes, for JavaScript. Zero when there is none.
+fn space_at(text: str, at: u64) -> u64 {
+    let b = text.byte(at)
+    if b == ' ' || (b >= 9 && b <= 13) { return 1 }
+    if b < 0xc2 { return 0 }
+    if b == 0xc2 { return if text.byte(at + 1) == 0xa0 { 2 } else { 0 } }
+    if b < 0xe1 || b > 0xef { return 0 }
+    let (c, d) = (text.byte(at + 1), text.byte(at + 2))
+    let found = match b {
+        0xe1 => c == 0x9a && d == 0x80,
+        0xe2 => (c == 0x80 && (d <= 0x8a || d == 0xa8 || d == 0xa9 || d == 0xaf)) || (c == 0x81 && d == 0x9f),
+        0xe3 => c == 0x80 && d == 0x80,
+        0xef => c == 0xbb && d == 0xbf,
+        _ => false,
+    }
+    if found { 3 } else { 0 }
+}
+
+/// Where the text starts and ends without the space around it.
+fn trimmed(text: str) -> (u64, u64) {
+    let from: u64 = 0
+    while from < text.len() {
+        let n = space_at(text, from)
+        if n == 0 { break }
+        from += n
+    }
+    let to = text.len()
+    while to > from {
+        let start = to - 1
+        while start > from && (text.byte(start) & 0xc0) == 0x80 { start -= 1 }
+        if space_at(text, start) != to - start { break }
+        to = start
+    }
+    (from, to)
+}
+
+/// The scalar that a text without quotes stands for. Numbers only count when JavaScript would write
+/// them the same way.
+pub fn coerce(move text: str) -> Scalar {
+    if text == "true" { return .Bool(true) }
+    if text == "false" { return .Bool(false) }
+    if text == "undefined" { return .Undefined }
+    if is_exact_number(text) { if (try std.num.parse_f64(text)) is .Ok(x) { return .Number(x) } }
+    .Text(text)
+}
+
+priv fn is_exact_number(text: str) -> bool {
+    let n = text.len()
+    let start: u64 = if n > 0 && text.byte(0) == '-' { 1 } else { 0 }
+    let at = start
+    while at < n && is_digit(text.byte(at)) { at += 1 }
+    let whole = at - start
+    if whole == 0 || (whole > 1 && text.byte(start) == '0') { return false }
+    if at == n {
+        if text == "-0" { return false }
+        if whole != 16 { return whole < 16 }
+        return text[start..] <= "9007199254740991"
+    }
+    if text.byte(at) != '.' { return false }
+    let point = at
+    at += 1
+    while at < n && is_digit(text.byte(at)) { at += 1 }
+    if at != n || at == point + 1 || text.byte(n - 1) == '0' { return false }
+    let first = start
+    while first < n && (text.byte(first) == '0' || text.byte(first) == '.') { first += 1 }
+    // Below a millionth it writes an exponent.
+    if first > point + 6 { return false }
+    // Fifteen digits always survive.
+    let count = if first < point { n - first - 1 } else { n - first }
+    if count <= 15 { return true }
+    let .Ok(x) = (try std.num.parse_f64(text)) else { return false }
+    let short = ""
+    short.push_f64_shortest_compact(x)
+    digits(short) == digits(text)
+}
+
+/// The digits that count, without the sign, the point and the exponent.
+priv fn digits(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 'e' { break }
+        if is_digit(b) && (b != '0' || !out.is_empty()) { out.push_byte(b) }
+    }
+    let end = out.len()
+    while end > 0 && out.byte(end - 1) == '0' { end -= 1 }
+    out[0..end].clone()
+}

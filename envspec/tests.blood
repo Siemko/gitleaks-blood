@@ -1,0 +1,133 @@
+namespace envspec
+
+priv fn show(p: Plain) -> str {
+    match p {
+        .Text(t) => {
+            let out = ""
+            push_quoted(mut out, t)
+            out
+        },
+        .List(l) => "[${std.text.join([show(x) for x in l], ", ")}]",
+        .Object(o) => "{${std.text.join(["$key: ${show(x)}" for (key, x) in o], ", ")}}",
+        _ => p.text(),
+    }
+}
+
+priv fn show_value(v: Option<Value>) -> str {
+    match v {
+        .None => "-",
+        .Some(.Static(s)) => show(s.plain()),
+        .Some(.Object(l)) => show(l.plain_object()),
+        .Some(.Array(l)) => show(l.plain_array()),
+        .Some(.Args(l)) => if l.plain_args() is .Some(p) { "()${show(p)}" } else { "mixed" },
+        .Some(.Call(c)) => if c.args.plain_args() is .Some(p) { "${c.name}${show(p)}" } else { "mixed" },
+    }
+}
+
+priv fn show_decorators(list: Vec<Decorator>) -> str {
+    let out = ""
+    for d in list {
+        let stray = if d.stray is .Some(s) { show(.Text(s.clone())) } else { "undefined" }
+        out.push("\n  ${d.text()} ${d.has_bad_name()} ${show_value(d.value())} $stray")
+    }
+    out
+}
+
+/// What the tests of the original look at, as one text.
+fn summary(text: str) -> str needs { std.sys.Process } {
+    let made = try parse(text)
+    let f = match made {
+        .Ok(f) => f,
+        .Err(e) => return "${e.start.offset} ${e.end.offset} ${e.message}",
+    }
+    let places = f.places()
+    let resolved: Vec<(str, Plain)> = f.resolve([]) ?? []
+    let out = "${f.contents.len()} ${f.header_places().len()} ${f.orphans().len()}${show_decorators(f.decorators())}"
+    for i in f.items() {
+        let value: Plain = .Undefined
+        for (key, v) in resolved { if key == i.key { value = v.clone() } }
+        let span = "-"
+        if i.written is .Some(v) {
+            let at = match v {
+                .Static(s) => s.span,
+                .Call(c) => c.span,
+                .Args(l) | .Object(l) | .Array(l) => l.span,
+            }
+            if at is .Some(s) { span = "${f.place(places, s.start).offset} ${f.place(places, s.end).offset}" }
+        }
+        out.push("\n${i.key} ${show_value(i.value())} ${show(value)} ${show(.Text(i.description()))} $span${show_decorators(i.decorators())}")
+    }
+    if f.to_text() == text { out.push("\nsame") }
+    out
+}
+
+/// Check what comes out of this text.
+fn reads(text: str, want: str) needs { std.sys.Process, std.test.Asserts } { std.test.assert_eq("summary", summary(text), want) }
+
+test "stringify: update helpers, add header" {
+    let f = parse("VAL=foo")?
+    f.ensure_header("new header\nwith multiple lines")
+    assert f.to_text() == "# new header\n# with multiple lines\n# ----------\n\nVAL=foo"
+}
+
+test "stringify: update helpers, add root decorators - empty" {
+    let f = parse("# header\n# ---")?
+    f.set_root_decorator("defaultRequired", "false", Style {}, "")?
+    f.set_root_decorator("defaultSensitive", "false", Style {}, "")?
+    assert f.to_text() == "# header\n# @defaultRequired=false @defaultSensitive=false\n# ---"
+}
+
+test "stringify: update helpers, add root decorators - existing" {
+    let f = parse("# header\n# @foo @bar=hello @import(../.env)\n# ---")?
+    f.set_root_decorator("import", "../../.env", Style { bare_call: true }, "")?
+    f.set_root_decorator("bar", "\"bye bye\"", Style {}, "")?
+    assert f.to_text() == "# header\n# @foo @bar=\"bye bye\" @import(../../.env)\n# ---"
+}
+
+test "stringify: update helpers, add root decorators - bare fn call w/ key value args" {
+    let f = parse("# header\n# ---")?
+    f.set_root_decorator("generateTypes", "lang=ts, path=env.d.ts", Style { bare_call: true }, "")?
+    assert f.to_text() == "# header\n# @generateTypes(lang=ts, path=env.d.ts)\n# ---"
+}
+
+test "stringify: update helpers, add root decorators - new line" {
+    let f = parse("# header\n# @foo # super long line of comments so it should push new one to the next line\n# ---")?
+    f.set_root_decorator("new", "\"on next line\"", Style {}, "")?
+    assert f.to_text() == "# header\n# @foo # super long line of comments so it should push new one to the next line\n# @new=\"on next line\"\n# ---"
+}
+
+test "stringify: update helpers, add root decorators - comment" {
+    let f = parse("# header\n# ---")?
+    f.set_root_decorator("foo", "bar", Style {}, "post comment")?
+    assert f.to_text() == "# header\n# @foo=bar # post comment\n# ---"
+}
+
+test "stringify: update helpers, add item decorator - nonexistant item" {
+    let f = parse("")?
+    f.set_item_decorator("ITEM1", "d1", "v1", Style {})?
+    f.set_item_decorator("ITEM1", "d2", "true", Style {})?
+    assert f.to_text() == "# @d1=v1 @d2\nITEM1="
+}
+
+test "stringify: update helpers, add item decorator - existing item, no decorators" {
+    let f = parse("ITEM1=")?
+    f.set_item_decorator("ITEM1", "d1", "v1", Style {})?
+    assert f.to_text() == "# @d1=v1\nITEM1="
+}
+
+test "stringify: update helpers, add item decorator - existing item w/ decorators, new decorator" {
+    let f = parse("# @foo\nITEM1=")?
+    f.set_item_decorator("ITEM1", "d1", "v1", Style {})?
+    assert f.to_text() == "# @foo @d1=v1\nITEM1="
+}
+
+test "stringify: update helpers, add item decorator - existing decorator" {
+    let f = parse("# @foo\nITEM1=")?
+    f.set_item_decorator("ITEM1", "foo", "bar", Style {})?
+    assert f.to_text() == "# @foo=bar\nITEM1="
+}
+
+test "too many brackets are a mistake" {
+    let text = "A=${std.text.repeat("[", 100_000)}"
+    provide { std.sys.Host } { reads(text, "0 0 Maximum call stack size exceeded.") }
+}

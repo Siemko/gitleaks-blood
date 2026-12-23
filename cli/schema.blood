@@ -1,0 +1,47 @@
+/// `gitleaks schema`, which the original doesn't have: reads a file with an env-spec schema.
+namespace gitleaks_cli
+
+priv const SCHEMA_USAGE: str = """
+Read an env-spec file, such as varlock's .env.schema, and print everything in it as JSON
+
+Usage:
+  gitleaks schema [FILE]
+
+FILE is .env.schema when it is left out, and - for stdin. A mistake is printed as FILE:LINE:COLUMN
+and gives exit code 1.
+"""
+
+/// Offsets are 32 bits.
+priv const MOST_BYTES: u64 = 0xffff_ffff
+
+fn schema(args: Vec<Vec<u8>>) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
+    if args.len() == 1 && (args[0] == b"--help".to_vec() || args[0] == b"-h".to_vec()) {
+        write_quietly(1, SCHEMA_USAGE)
+        return 0
+    }
+    if args.len() > 1 {
+        write_quietly(2, "Error: accepts at most 1 arg(s), received ${args.len()}\n")
+        return 1
+    }
+    let path = if args.is_empty() { ".env.schema" } else { std.text.from_utf8_lossy(args[0]) }
+    let read: Option<Vec<u8>> = if path == "-" {
+        if (try std.sys.Stdio.read_all_bytes(MOST_BYTES)) is .Ok(b) { .Some(b.view_of().to_vec()) } else { .None }
+    } else {
+        try std.sys.Fs.read(path)
+    }
+    let .Some(text) = read else {
+        write_quietly(2, "Error: can't read $path\n")
+        return 1
+    }
+    let made = try envspec.parse(std.text.from_utf8_lossy(text))
+    match made {
+        .Ok(f) => {
+            write_quietly(1, "${f.to_json()}\n")
+            0
+        },
+        .Err(e) => {
+            write_quietly(2, "$path:${e.start.line}:${e.start.column}: ${e.message}\n")
+            1
+        },
+    }
+}

@@ -1,0 +1,94 @@
+/// Reads texts from a file and writes everything the library says about them. `compare.ts` does the
+/// same with the original.
+namespace envspec_check
+
+priv const NEXT: str = "\u{1e}"
+priv const FIELD: str = "\u{1f}"
+
+priv fn show_place(p: envspec.Place) -> str { "${p.offset}:${p.line}:${p.column}" }
+
+priv fn show_scalar(s: envspec.Scalar) -> str {
+    match s {
+        .Undefined => "U",
+        .Bool(b) => if b { "Btrue" } else { "Bfalse" },
+        .Number(x) => "N${x.to_bits()}",
+        .Text(t) => "T$t",
+    }
+}
+
+priv fn show(r: envspec.Plain) -> str {
+    match r {
+        .Undefined => "U",
+        .Bool(b) => if b { "Btrue" } else { "Bfalse" },
+        .Number(n) => "N$n",
+        .Text(t) => "T$t",
+        .List(l) => "[${std.text.join([show(x) for x in l], ",")}]",
+        .Regex { pattern, flags } => "R$pattern/$flags",
+        .Object(o) => "{${std.text.join(["$key=${show(x)}" for (key, x) in o], ",")}}",
+    }
+}
+
+priv fn simple(v: Option<envspec.Value>) -> str {
+    match v {
+        .None => "-",
+        .Some(.Static(s)) => show(s.plain()),
+        .Some(.Object(l)) => show(l.plain_object()),
+        .Some(.Array(l)) => show(l.plain_array()),
+        .Some(.Args(l)) => if l.plain_args() is .Some(p) { show(p) } else { "E" },
+        .Some(.Call(c)) => if c.args.plain_args() is .Some(p) { show(p) } else { "E" },
+    }
+}
+
+priv fn change(mut f: envspec.File) fails { envspec.SyntaxError, envspec.UpdateError } {
+    let plain = envspec.Style {}
+    f.set_root_decorator("new", "\"x y\"", plain, "why")?
+    f.set_root_decorator("dec", "fn(a, k=1)", plain, "")?
+    f.set_root_decorator("import", "./a, pick=[B]", envspec.Style { bare_call: true }, "")?
+    f.set_item_decorator("A", "dec", "true", plain)?
+    f.set_item_decorator("A", "other", "true", envspec.Style { explicit_true: true })?
+    f.set_item_decorator("FOO", "required", "false", plain)?
+    f.insert("# hi\nX=1\n", .AfterHeader)?
+    f.insert("Y=1", .Items)?
+    f.insert("# hi", .Start)?
+    f.insert("Z=1", .End)?
+    f.delete_item("BAR")
+}
+
+priv fn describe(text: str, mut out: str) needs { std.sys.Process } {
+    let made = try envspec.parse(text)
+    let f = match made {
+        .Ok(f) => f,
+        .Err(e) => {
+            out.push("${e.message}$FIELD${show_place(e.start)}$FIELD${show_place(e.end)}$FIELD${e.found ?? "-"}")
+            return
+        },
+    }
+    let json = f.to_json()
+    out.push(json)
+    out.push("$FIELD${f.to_text()}")
+    for d in f.decorators() { out.push("$FIELD${d.text()} ${d.has_bad_name()} ${if d.scalar() is .Some(s) { show_scalar(s) } else { "-" }}") }
+    out.push("$FIELD${f.header_places().len()} ${f.orphans().len()}")
+    for i in f.items() {
+        out.push("$FIELD${i.description()}$FIELD${i.decorators().len()}$FIELD${simple(i.value())}")
+        for d in i.decorators() { out.push("$FIELD${simple(d.value())}") }
+    }
+    for (key, value) in f.simple() { out.push("$FIELD$key ${show_scalar(value)}") }
+    if !json.contains("exec") {
+        let values = try f.resolve([("FOO", "from env"), ("EMPTY", "")])
+        match values {
+            .Ok(list) => for (key, value) in list { out.push("$FIELD$key ${show(value)}") },
+            .Err(_) => out.push("${FIELD}E"),
+        }
+    }
+    let changed: Option<()> = try change(mut f)
+    out.push(if changed is .Some(_) { "$FIELD${f.to_text()}" } else { "${FIELD}E" })
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let out = ""
+    for text in std.sys.Fs.read_text(std.sys.Env.arg(0) ?? "")?.split(NEXT) {
+        describe(text, mut out)
+        out.push(NEXT)
+    }
+    std.sys.Stdio.write_out(out)?
+}

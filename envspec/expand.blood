@@ -1,0 +1,151 @@
+/// Turns `$NAME`, `${NAME}`, `${NAME:-other}` and `$(command)` into calls of `ref`, `fallback`,
+/// `exec` and `concat`.
+namespace envspec
+
+priv enum Pass { Commands, Names, Braces }
+
+/// The value with everything expanded. Nothing when that makes no difference.
+fn expand(v: Value) -> Option<Value> {
+    if !has_work(v) { return .None }
+    let out = rewrite(v, .Commands)
+    out = rewrite(out, .Names)
+    .Some(rewrite(out, .Braces))
+}
+
+priv fn has_work(v: Value) -> bool {
+    match v {
+        .Static(s) => is_open(s),
+        .Call(c) => {
+            for e in c.args.values {
+                if has_work(e.value) { return true }
+                // Calls of `concat` in each other become one.
+                if c.name == "concat" && e.key is .None && e.value is .Call(inner) && inner.name == "concat" { return true }
+            }
+            false
+        },
+        .Args(l) | .Object(l) | .Array(l) => {
+            for e in l.values { if has_work(e.value) { return true } }
+            false
+        },
+    }
+}
+
+/// Whether there can be something to expand in this text.
+priv fn is_open(s: Static) -> bool { s.quote != .Single && s.value is .Text(t) && t.contains("$") }
+
+priv fn rewrite(v: Value, pass: Pass) -> Value {
+    match v {
+        .Static(s) => if is_open(s) && s.value is .Text(t) { pieces(s, t, pass) } else { v.clone() },
+        .Call(c) => {
+            let values: Vec<Entry> = []
+            for e in c.args.values {
+                let value = rewrite(e.value, pass)
+                if c.name == "concat" && e.key is .None && value is .Call(inner) && inner.name == "concat" {
+                    for one in inner.args.values { values.push(one.clone()) }
+                } else {
+                    values.push(Entry { key: e.key.clone(), value })
+                }
+            }
+            .Call(Call { name: c.name.clone(), args: List { values, span: c.args.span }, span: c.span })
+        },
+        .Args(l) => .Args(rewrite_list(l, pass)),
+        .Object(l) => .Object(rewrite_list(l, pass)),
+        .Array(l) => .Array(rewrite_list(l, pass)),
+    }
+}
+
+priv fn rewrite_list(l: List, pass: Pass) -> List {
+    List { values: [Entry { key: e.key.clone(), value: rewrite(e.value, pass) } for e in l.values], span: l.span }
+}
+
+/// A piece of the text of `s`, with the same quotes. It keeps the spaces around it.
+priv fn piece(s: Static, move text: str) -> Value {
+    if s.quote == .None { return .Static(Static.new(text, .None, true, false, .None)) }
+    let quote = s.quote.text()
+    .Static(Static.new("$quote$text$quote", s.quote, false, false, .None))
+}
+
+priv fn call(name: str, move values: Vec<Value>) -> Value {
+    .Call(Call { name: name.clone(), args: List { values: [Entry { key: .None, value: v.clone() } for v in values], span: .None }, span: .None })
+}
+
+/// Split the text into what stays and what this pass expands.
+priv fn pieces(s: Static, text: str, pass: Pass) -> Value {
+    let parts: Vec<Value> = []
+    let last: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) != '$' || (at > 0 && text.byte(at - 1) == '\\') {
+            at += 1
+            continue
+        }
+        let (end, found) = match pass {
+            .Commands => command_at(s, text, at),
+            .Names => name_at(text, at),
+            .Braces => braces_at(s, text, at),
+        }
+        if found is .Some(value) {
+            if last < at { parts.push(piece(s, text[last..at].clone())) }
+            parts.push(value)
+            last = end
+        }
+        at = end
+    }
+    if parts.is_empty() { return .Static(s.clone()) }
+    if last < text.len() { parts.push(piece(s, text[last..].clone())) }
+    if parts.len() == 1 { return parts[0].clone() }
+    call("concat", parts)
+}
+
+/// Where a name with these characters ends. The same place when there is none.
+priv fn name_end(text: str, from: u64, dots: bool) -> u64 {
+    if from >= text.len() || !starts_key(text.byte(from)) { return from }
+    let at = from + 1
+    while at < text.len() && (in_name(text.byte(at)) || (dots && text.byte(at) == '.')) { at += 1 }
+    at
+}
+
+priv fn reference(move name: str) -> Value { call("ref", [.Static(Static.new(name, .None, false, false, .None))]) }
+
+priv fn name_at(text: str, at: u64) -> (u64, Option<Value>) {
+    let end = name_end(text, at + 1, false)
+    if end == at + 1 { return (end, .None) }
+    (end, .Some(reference(text[at + 1..end].clone())))
+}
+
+priv fn braces_at(s: Static, text: str, at: u64) -> (u64, Option<Value>) {
+    if at + 1 == text.len() || text.byte(at + 1) != '{' { return (at + 1, .None) }
+    let end = name_end(text, at + 2, true)
+    if end == at + 2 || end == text.len() { return (at + 1, .None) }
+    let name = reference(text[at + 2..end].clone())
+    if text.byte(end) == '}' { return (end + 1, .Some(name)) }
+    let from = if text[end..].starts_with(":-") { end + 2 } else if text.byte(end) == '-' { end + 1 } else { return (at + 1, .None) }
+    let to = std.bytes.find_byte(text, from, text.len(), '}')
+    if to == from || to == text.len() { return (at + 1, .None) }
+    (to + 1, .Some(call("fallback", [name, piece(s, text[from..to].clone())])))
+}
+
+/// A command ends at the `)` that isn't in quotes or in other brackets.
+priv fn command_at(s: Static, text: str, at: u64) -> (u64, Option<Value>) {
+    if at + 1 == text.len() || text.byte(at + 1) != '(' { return (at + 1, .None) }
+    let i = at + 2
+    let depth: u64 = 1
+    let quote: u8 = 0
+    while i < text.len() && depth > 0 {
+        let b = text.byte(i)
+        if b == '\\' && quote != '\'' {
+            i += 1
+        } else if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == '"' || b == '\'' || b == '`' {
+            quote = b
+        } else if b == '(' {
+            depth += 1
+        } else if b == ')' {
+            depth -= 1
+        }
+        i += 1
+    }
+    if depth > 0 { return (text.len(), .None) }
+    (i, .Some(call("exec", [piece(s, text[at + 2..i - 1].clone())])))
+}

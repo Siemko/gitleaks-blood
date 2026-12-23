@@ -1,0 +1,8 @@
+/// Reads the cases that `cases.ts` made with the original and reports every difference.
+Package {
+    name: "envspec_check"
+    version: "0.1.0"
+    entry: "envspec_check.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "envspec", caps: [.Process] }]
+}
