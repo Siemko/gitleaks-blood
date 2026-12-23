@@ -224,26 +224,25 @@ priv fn Detector.scan_file(d: Detector, mut w: Worker, f: FileJob) needs { std.o
     }
     if w.scanner.logs.wants(.Trace) { w.scanner.logs.say(.Trace, "scanning path", [text_field("path", origin.file)]) }
     let findings: Vec<Finding> = []
-    let packing = packing_of(origin.file)
     let len = try {
-        // Files that can't be opened get no further.
-        if packing is .Some(_) {
+        if d.options.max_archive_depth < 1 && packing_of(origin.file) is .Some(_) {
             std.os.close_quiet(std.os.open_bytes(origin.file, std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?)
-            w.scanner.logs.say(
-                if d.options.max_archive_depth != 0 { .Warn } else { .Trace }, "skipping archive: exceeds max archive depth",
-                [text_field("path", origin.file), plain_field("max_archive_depth", "${d.options.max_archive_depth}")],
-            )
             0
         } else { read_whole(origin.file, mut w.text)? }
     } catch {
         std.os.Errno { code } => {
+            // Files that can't be opened get no further.
             if code == std.os.EACCES || code == std.os.EPERM {
                 w.scanner.logs.say(.Warn, "skipping file: permission denied", [text_field("path", origin.file)])
             }
-            0
+            std.u64.MAX
         },
     }
-    if len > 0 { d.scan_text(mut w.scanner, w.text[0..len], origin, mut findings) }
+    if len < std.u64.MAX {
+        let seen = false
+        let text = w.text[0..len]
+        let _ = d.unpack(mut w.scanner, Packed { outer: [], path: origin.file.clone(), text, cuts: [], base: 0, end: End {}, depth: 0 }, origin, mut seen, mut findings)
+    }
     let logs = std.mem.replace(mut w.scanner.logs.list, [])
     if !findings.is_empty() || !logs.is_empty() { w.out.push(Outcome { path: f.path.clone(), findings, logs }) }
 }
@@ -281,35 +280,91 @@ pub fn Detector.scan_stdin(d: Detector, level: Level) -> Scan needs { std.os.Lib
 
 /// Scan the text of a file in chunks, as gitleaks does.
 pub fn Detector.scan_text(d: Detector, mut s: Scanner, text: [u8], origin: Origin, mut out: Vec<Finding>) {
+    let _ = d.scan_stream(mut s, text, [], 0, End {}, origin, mut out)
+}
+
+/// Scan `text`, a part of something unpacked that starts at `base`. `cuts` are the places in the
+/// whole that no read goes past. Tells whether there was anything to scan.
+fn Detector.scan_stream(d: Detector, mut s: Scanner, text: [u8], cuts: [u64], base: u64, end: End, origin: Origin, mut out: Vec<Finding>) -> bool {
     let at: u64 = 0
     // Up to here the text was read ahead, and has to be used up before the next full chunk.
     let ahead: u64 = 0
     let lines: i64 = 0
-    while at < text.len() {
-        let end = if ahead > at { ahead } else { std.num.min(at + CHUNK, text.len()) }
-        ahead = std.num.max(ahead, end)
-        if lines == 0 && binary_kind(text[at..end]) is .Some(kind) {
-            s.logs.say(.Debug, "skipping binary file", [text_field("mime_type", kind), text_field("path", origin.file)])
-            return
+    let reads = Reads { cuts, next: 0, base, len: text.len() }
+    while true {
+        let late = false
+        if ahead == at {
+            if at == text.len() {
+                if !end.fault.is_empty() { s.logs.say(.Error, "", stream_fields(origin, "could not read file: ${end.fault}")) }
+                return at > 0 || !end.fault.is_empty()
+            }
+            ahead = reads.stop(at, CHUNK)
+            late = ahead == text.len() && end.late && !end.fault.is_empty()
         }
-        let stop = safe_end(text, at, end)
+        if lines == 0 && binary_kind(text[at..ahead]) is .Some(kind) {
+            s.logs.say(.Debug, "skipping binary file", [text_field("mime_type", kind), text_field("path", origin.file)])
+            return at > 0
+        }
+        let (stop, dry) = safe_end(text, at, ahead)
+        if dry && !end.fault.is_empty() {
+            s.logs.say(.Error, "", stream_fields(origin, "could not read file: could not read until safe boundary: ${end.fault}"))
+            return true
+        }
         // Bytes are read ahead one block at a time.
-        while ahead < stop { ahead = std.num.min(ahead + READ_AHEAD, text.len()) }
-        for f in move d.detect(mut s, text[at..stop], origin, lines + 1) { out.push(move f) }
+        while ahead < stop { ahead = reads.stop(ahead, READ_AHEAD) }
+        if late {
+            s.logs.say(.Warn, "issue reading file", [("error", Field.Text { text: end.fault.clone() })])
+            s.logs.say(.Error, "", stream_fields(origin, end.fault))
+        } else { for f in move d.detect(mut s, text[at..stop], origin, lines + 1) { out.push(move f) } }
         lines += std.bytes.count_byte(text[at..stop], '\n').to_i64()
         at = stop
     }
+    false
 }
 
-/// Where to end a chunk: at an empty line, if there is one soon.
-priv fn safe_end(text: [u8], start: u64, end: u64) -> u64 {
+/// How far a read gets.
+priv struct Reads {
+    cuts: [u64]
+    /// The first of the cuts that may still matter.
+    next: u64
+    base: u64
+    len: u64
+}
+
+priv fn Reads.stop(mut r: Reads, at: u64, most: u64) -> u64 {
+    let end = std.num.min(at + most, r.len)
+    while r.next < r.cuts.len() && r.cuts[r.next] <= r.base + at { r.next += 1 }
+    if r.next < r.cuts.len() { std.num.min(end, r.cuts[r.next] - r.base) } else { end }
+}
+
+/// Where reads of at most this size end.
+fn read_ends(len: u64, cuts: [u64], base: u64, most: u64) -> Vec<u64> {
+    let reads = Reads { cuts, next: 0, base, len }
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    while at < len {
+        at = reads.stop(at, most)
+        out.push(at)
+    }
+    out
+}
+
+priv fn stream_fields(origin: Origin, problem: str) -> Vec<(str, Field)> {
+    let out = [text_field("path", origin.file)]
+    if origin.commit is .Some(c) && !c.sha.is_empty() { out.push(text_field("commit", c.sha[0..std.num.min(c.sha.len(), 7)])) }
+    out.push(("error", Field.Text { text: problem.clone() }))
+    out
+}
+
+/// Where to end a chunk: at an empty line, if there is one soon. Also tells whether the text ended first.
+priv fn safe_end(text: [u8], start: u64, end: u64) -> (u64, bool) {
     let breaks: u64 = 0
     let i = end
     while i > start && is_blank(text[i - 1]) {
         i -= 1
         if text[i] == '\n' {
             breaks += 1
-            if breaks == 2 { return end }
+            if breaks == 2 { return (end, false) }
         }
     }
     breaks = 0
@@ -322,10 +377,11 @@ priv fn safe_end(text: [u8], start: u64, end: u64) -> u64 {
         } else if !is_blank(b) {
             breaks = 0
         }
-        if stop - end >= MAX_PEEK || stop == text.len() { break }
+        if stop - end >= MAX_PEEK { break }
+        if stop == text.len() { return (stop, true) }
         stop += 1
     }
-    stop
+    (stop, false)
 }
 
 priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }

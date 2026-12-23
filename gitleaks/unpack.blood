@@ -1,0 +1,152 @@
+/// Looks into archives and compressed files, and into those in them.
+namespace gitleaks
+
+/// A packed file, or one from an archive.
+struct Packed {
+    /// The names of the archives around it, each with a `!` after it.
+    outer: Vec<u8>
+    path: Vec<u8>
+    text: [u8]
+    /// The places in the whole that no read goes past, and where in it `text` starts.
+    cuts: [u64]
+    base: u64
+    end: End
+    depth: i64
+}
+
+priv fn Packed.full_path(p: Packed) -> Vec<u8> {
+    let out = p.outer.clone()
+    out.push_bytes(p.path)
+    out
+}
+
+/// Unpack a file as far as allowed and scan what is in it. `origin` tells where the file itself came
+/// from, and `seen` whether there was anything to scan. Returns `false` when an archive is broken,
+/// after which gitleaks doesn't look at the rest of the archive around it either.
+fn Detector.unpack(d: Detector, mut s: Scanner, p: Packed, origin: Origin, mut seen: bool, mut out: Vec<Finding>) -> bool {
+    let full = p.full_path()
+    let .Some(packing) = packing_of(p.path) else {
+        if d.scan_stream(mut s, p.text, p.cuts, p.base, p.end, origin.renamed(full), mut out) { seen = true }
+        return true
+    }
+    let most = d.options.max_archive_depth
+    if p.depth + 1 > most {
+        s.logs.say(if most != 0 { .Warn } else { .Trace }, "skipping archive: exceeds max archive depth", [text_field("path", full), plain_field("max_archive_depth", "$most")])
+        return true
+    }
+    let .Some(squeeze) = packing.squeeze else { return d.unpack_bundle(mut s, p, full, p.text, p.cuts, p.base, p.end, packing, origin, mut seen, mut out) }
+    let stream = unsqueeze(squeeze, p.text, p.cuts, p.base, p.end.fault)
+    if packing.bundle is .Some(b) {
+        // These have to be read from the end, which isn't possible here.
+        if b == .Zip || b == .SevenZip { return false }
+        let .Some(whole) = stream else { return false }
+        return d.unpack_bundle(mut s, p, full, whole.text, whole.cuts, 0, whole.end, packing, origin, mut seen, mut out)
+    }
+    let .Some(whole) = stream else {
+        s.logs.say(.Error, "could read compressed file", [text_field("path", full)])
+        return true
+    }
+    if d.scan_stream(mut s, whole.text, whole.cuts, 0, whole.end, origin.renamed(full), mut out) { seen = true }
+    true
+}
+
+priv fn Origin.renamed(o: Origin, file: [u8]) -> Origin { Origin { file: file.to_vec(), symlink: o.symlink.clone(), commit: o.commit.clone() } }
+
+/// Go through what is in an archive.
+priv fn Detector.unpack_bundle(
+    d: Detector, mut s: Scanner, p: Packed, full: [u8], text: [u8], cuts: [u64], base: u64, end: End, packing: Packing, origin: Origin, mut seen: bool, mut out: Vec<Finding>,
+) -> bool {
+    let .Some(bundle) = packing.bundle else { return true }
+    let outer = full.to_vec()
+    outer.push('!')
+    match bundle {
+        .Tar => {
+            let tar = Tar.new(text, end.clone())
+            while true {
+                match tar.next() {
+                    .Entry { entry } => {
+                        let e = move entry
+                        if e.folder { continue }
+                        let name = clean_path(e.name)
+                        if d.is_skipped(mut s, p, full, name) { continue }
+                        let going = if e.filled is .Some(filled) {
+                            d.unpack(mut s, Packed { outer: outer.clone(), path: name, text: filled, cuts: [], base: 0, end: e.end.clone(), depth: p.depth + 1 }, origin, mut seen, mut out)
+                        } else { d.unpack(mut s, Packed { outer: outer.clone(), path: name, text: text[e.from..e.to], cuts, base: base + e.from, end: e.end.clone(), depth: p.depth + 1 }, origin, mut seen, mut out) }
+                        if !going { return false }
+                    },
+                    .Done => return true,
+                    .Broken => return false,
+                }
+            }
+        },
+        .Zip => {
+            if !end.fault.is_empty() {
+                s.logs.say(.Error, "could not copy archive file", [text_field("path", full)])
+                return true
+            }
+            let .Some(entries) = read_zip(text) else { return false }
+            for e in entries {
+                if e.folder { continue }
+                let stream = try { e.open(text)? } catch {
+                    Broken { reason } => {
+                        s.logs.say(.Error, "could not open archive inner file", [text_field("path", full), ("error", Field.Text { text: reason })])
+                        continue
+                    },
+                }
+                let name = clean_path(e.name)
+                if d.is_skipped(mut s, p, full, name) { continue }
+                let inner = Packed { outer: outer.clone(), path: name, text: stream.text, cuts: stream.cuts, base: 0, end: stream.end, depth: p.depth + 1 }
+                if !d.unpack(mut s, inner, origin, mut seen, mut out) { return false }
+            }
+        },
+        _ => {},
+    }
+    true
+}
+
+/// Whether the allowlist names something in the outermost archive.
+priv fn Detector.is_skipped(d: Detector, mut s: Scanner, p: Packed, full: [u8], name: [u8]) -> bool {
+    if p.depth > 0 || !s.path_allowed(d, name) { return false }
+    s.logs.say(.Debug, "skipping file: global allowlist", [text_field("path", full)])
+    true
+}
+
+/// Unpack a compressed file. Nothing when it can't even be opened.
+priv fn unsqueeze(kind: Squeeze, input: [u8], cuts: [u64], base: u64, fault: str) -> Option<Stream> {
+    match kind {
+        .Gzip => gunzip(input, fault),
+        .Zlib => unzlib(input, fault),
+        .Bzip2 => .Some(bunzip2(input, fault)),
+        .Zstd => .Some(unzstd(input, fault)),
+        .Xz => unxz(input, fault),
+        .Lzip => unlzip(input, fault),
+        .Brotli => .Some(unbrotli(input, cuts, base, fault)),
+        .Lz4 => .Some(unlz4(input, fault)),
+        .Snappy => .Some(unsnappy(input, fault, false)),
+        .MinLz => .Some(unsnappy(input, fault, true)),
+    }
+}
+
+fn unzstd(input: [u8], fault: str) -> Stream {
+    let s = Stream {}
+    try { let _ = std.compress.zstd.decompress_into(input, std.u64.MAX, mut s.text)? } catch { e => {
+        s.end.fault = match e {
+            .BadMagic => "invalid input: magic number mismatch",
+            .Truncated => cut_short(fault),
+            .ChecksumMismatch => "CRC check failed",
+            .UnsupportedDict => "unknown dictionary",
+            .WindowTooLarge => "window size exceeded",
+            _ => "unexpected block size",
+        }
+    } }
+    s
+}
+
+fn unxz(input: [u8], fault: str) -> Option<Stream> {
+    if input.len() < 12 || input[0..6] != b"\xfd7zXZ\0" { return .None }
+    let s = Stream {}
+    try { let _ = xz.decompress_into(input, xz.Options { max_out: std.u64.MAX, max_dict: std.u64.MAX, max_blocks: std.u64.MAX }, mut s.text)? } catch { e => {
+        s.end.fault = if e == .Truncated { "xz: data is truncated or corrupt" } else { "xz: data is corrupt" }
+    } }
+    .Some(s)
+}

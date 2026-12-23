@@ -249,7 +249,7 @@ priv fn split_commits(list: [u8], cores: u64) -> Vec<GitJob> {
     out
 }
 
-priv fn Detector.work_on_git(d: Detector, board: GitBoard, level: Level) -> (Vec<GitOutcome>, u64) needs { std.sys.Process, std.sys.Clock } {
+priv fn Detector.work_on_git(d: Detector, board: GitBoard, level: Level) -> (Vec<GitOutcome>, u64) needs { std.sys.Clock, std.sys.Process } {
     let w = GitWorker { scanner: d.scanner(level), out: [] }
     while !board.done.is_set() {
         let .Some(job) = board.jobs.with(|mut list| -> Option<GitJob> { (try list.pop()).ok() }) else {
@@ -260,7 +260,7 @@ priv fn Detector.work_on_git(d: Detector, board: GitBoard, level: Level) -> (Vec
         }
         match move job {
             .Run { order, commits } => d.run_and_scan(mut w, board, order, commits),
-            .Text { order, part, text } => d.scan_patch(mut w, text, order, part),
+            .Text { order, part, text } => d.scan_patch(mut w, board, text, order, part),
         }
         if board.open.fetch_sub(1, .AcqRel) == 1 { board.done.notify_all() }
     }
@@ -269,7 +269,7 @@ priv fn Detector.work_on_git(d: Detector, board: GitBoard, level: Level) -> (Vec
 }
 
 /// Run git and scan its output while it comes in.
-priv fn Detector.run_and_scan(d: Detector, mut w: GitWorker, board: GitBoard, order: u64, commits: [u8]) needs { std.sys.Process, std.sys.Clock } {
+priv fn Detector.run_and_scan(d: Detector, mut w: GitWorker, board: GitBoard, order: u64, commits: [u8]) needs { std.sys.Clock, std.sys.Process } {
     let command = std.sys.command("git")
     for arg in board.args { std.sys.arg(mut command, arg) }
     let part: u64 = 0
@@ -287,13 +287,13 @@ priv fn Detector.run_and_scan(d: Detector, mut w: GitWorker, board: GitBoard, or
                 cuts.look(text.view_of())
                 if text.len() < PIECE { continue }
                 let .Some(rest) = cuts.cut(mut text, board.has_commits) else { continue }
-                if board.single || board.idle.load(.Acquire) > 0 { board.add(GitJob.Text { order, part, text: text.view_of().to_vec() }) } else { d.scan_patch(mut w, text.view_of(), order, part) }
+                if board.single || board.idle.load(.Acquire) > 0 { board.add(GitJob.Text { order, part, text: text.view_of().to_vec() }) } else { d.scan_patch(mut w, board, text.view_of(), order, part) }
                 part += 1
                 text = move rest
             }
             ""
         } catch { std.sys.IoError { kind, .. } => io_reason(kind) }
-        d.scan_patch(mut w, text.view_of(), order, part)
+        d.scan_patch(mut w, board, text.view_of(), order, part)
         let done = std.sys.IoChild.close(move child)?
         end.errors = done.stderr
         end.code = exit_code(done.status)
@@ -350,18 +350,13 @@ priv fn Cuts.cut(mut c: Cuts, mut text: std.bytes.Bytes, has_commits: bool) -> O
 }
 
 /// Scan a piece of git's output.
-priv fn Detector.scan_patch(d: Detector, mut w: GitWorker, text: [u8], order: u64, part: u64) needs { std.sys.Clock } {
+priv fn Detector.scan_patch(d: Detector, mut w: GitWorker, board: GitBoard, text: [u8], order: u64, part: u64) needs { std.sys.Clock, std.sys.Process } {
     let patches = Patches.new(text)
     let findings: Vec<Finding> = []
     let commits: Vec<str> = []
     while patches.next(text) {
         if patches.is_deleted { continue }
-        if patches.is_binary {
-            if packing_of(patches.name) is .Some(_) {
-                w.scanner.logs.say(.Trace, "skipping archive: exceeds max archive depth", [text_field("path", patches.name), plain_field("max_archive_depth", "0")])
-            }
-            continue
-        }
+        if patches.is_binary && !(packing_of(patches.name) is .Some(_)) { continue }
         let origin = Origin { file: std.mem.take(mut patches.name), symlink: [], commit: patches.commit.clone() }
         if origin.commit is .Some(c) && !c.sha.is_empty() {
             if w.scanner.logs.wants(.Trace) {
@@ -369,7 +364,15 @@ priv fn Detector.scan_patch(d: Detector, mut w: GitWorker, text: [u8], order: u6
                     if a.commits.contains(std.text.lower(c.sha)) { w.scanner.logs.say(.Trace, "skipping commit: global allowlist", [plain_field("allowed-commit", "")]) }
                 }
             }
+            if patches.is_binary {
+                if d.scan_blob(mut w.scanner, board, "${c.sha}:", origin, mut findings) && !commits.contains(c.sha) { commits.push(c.sha.clone()) }
+                continue
+            }
             if !patches.hunks.is_empty() && (commits.is_empty() || commits[commits.len() - 1] != c.sha) { commits.push(c.sha.clone()) }
+        }
+        if patches.is_binary {
+            let _ = d.scan_blob(mut w.scanner, board, ":", origin, mut findings)
+            continue
         }
         for h in patches.hunks {
             for f in move d.detect(mut w.scanner, patches.added[h.from..h.to], origin, h.first_line) { findings.push(move f) }
@@ -378,4 +381,29 @@ priv fn Detector.scan_patch(d: Detector, mut w: GitWorker, text: [u8], order: u6
     let logs = std.mem.replace(mut w.scanner.logs.list, [])
     if findings.is_empty() && logs.is_empty() && commits.is_empty() && !patches.broken { return }
     w.out.push(GitOutcome { order, part, findings, logs, commits, errors: "", code: 0, broken: patches.broken })
+}
+
+/// Scan an archive in the repository, at `revision` or in the index. Tells whether there was
+/// anything to scan.
+priv fn Detector.scan_blob(d: Detector, mut s: Scanner, board: GitBoard, revision: str, origin: Origin, mut out: Vec<Finding>) -> bool needs { std.sys.Process } {
+    let blob = std.bytes.Bytes.new()
+    let code: u8 = 0
+    // Without a look into archives only its messages matter.
+    if d.options.max_archive_depth > 0 || s.logs.wants(.Debug) {
+        let command = std.sys.command("git")
+        for arg in ["-C", board.args[1].clone(), "cat-file", "blob", "$revision${std.text.from_utf8_lossy(origin.file)}"] { std.sys.arg(mut command, arg) }
+        try {
+            let child = std.sys.spawn_io(command, git_options(false))?
+            // What can't be read is as good as the end.
+            try { while child.read_stdout_some(mut blob)? > 0 {} } catch { std.sys.IoError { .. } => {} }
+            code = exit_code(std.sys.IoChild.close(move child)?.status)
+        } catch { std.sys.IoError { kind, .. } => {
+            s.logs.say(.Error, "could not read archive blob", [("error", Field.Text { text: "failed to start git command: ${spawn_problem(kind)}" })])
+            return false
+        } }
+    }
+    let seen = false
+    let _ = d.unpack(mut s, Packed { outer: [], path: origin.file.clone(), text: blob.view_of(), cuts: [], base: 0, end: End {}, depth: 0 }, origin, mut seen, mut out)
+    if code != 0 { s.logs.say(.Debug, "blobReader.Close() returned an error", [("error", Field.Text { text: "exit status ${code}" })]) }
+    seen
 }

@@ -1,0 +1,298 @@
+/// Unpacks LZMA and LZMA2, for lzip and 7z.
+namespace gitleaks
+
+priv const HALF: u16 = 1024
+priv const TOP: u32 = 1 << 24
+
+/// Where the chances of each kind of choice start in `Lzma.odds`.
+priv const IS_MATCH: u64 = 0
+priv const IS_REP: u64 = 192
+priv const IS_REP0: u64 = 204
+priv const IS_REP1: u64 = 216
+priv const IS_REP2: u64 = 228
+priv const IS_REP0_LONG: u64 = 240
+priv const SLOTS: u64 = 432
+priv const FAR: u64 = 688
+priv const ALIGN: u64 = 816
+priv const LENGTHS: u64 = 832
+priv const REP_LENGTHS: u64 = 1346
+priv const LITERALS: u64 = 1860
+
+struct Lzma {
+    odds: Vec<u16>
+    state: u64
+    reps: [u64; 4]
+    literal_bits: u64
+    literal_mask: u64
+    place_mask: u64
+    /// The range decoder.
+    range: u32
+    code: u32
+    at: u64
+    /// Where the text starts that can be copied from.
+    base: u64
+}
+
+/// How a run of LZMA ended.
+@derive(Copy, Eq)
+enum LzmaEnd { Full, Marker, Short, Wrong }
+
+/// `properties` is the byte in which the three numbers of the format are.
+fn Lzma.new(properties: u8, base: u64) -> Option<Lzma> {
+    let l = Lzma { odds: [], state: 0, reps: [0; 4], literal_bits: 0, literal_mask: 0, place_mask: 0, range: 0, code: 0, at: 0, base }
+    if l.setup(properties) { .Some(l) } else { .None }
+}
+
+fn Lzma.setup(mut l: Lzma, properties: u8) -> bool {
+    let p = properties.to_u64()
+    if p >= 225 { return false }
+    l.literal_bits = p % 9
+    l.literal_mask = (1 << p / 9 % 5) - 1
+    l.place_mask = (1 << p / 45) - 1
+    l.reset()
+    true
+}
+
+fn Lzma.reset(mut l: Lzma) {
+    l.odds = Vec.filled(LITERALS + (0x300 * (l.literal_mask + 1) << l.literal_bits), HALF)
+    l.state = 0
+    l.reps = [0; 4]
+}
+
+/// Start the range decoder at `at`.
+fn Lzma.start(mut l: Lzma, input: [u8], at: u64) -> bool {
+    if input.len() < at + 5 || input[at] != 0 { return false }
+    l.range = 0xffff_ffff
+    l.code = std.bytes.load_u32_be(input, at + 1)
+    l.at = at + 5
+    l.code != l.range
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Lzma.bit(mut l: Lzma, input: [u8], i: u64) -> u64 {
+    if l.range < TOP {
+        l.range <<= 8
+        l.code = l.code << 8 | (if l.at < input.len() { input[l.at].to_u32() } else { 0 })
+        l.at += 1
+    }
+    let p = l.odds[i].to_u32()
+    let bound = (l.range >> 11) * p
+    if l.code < bound {
+        l.range = bound
+        l.odds[i] = (p + (2048 - p >> 5)).to_u16()
+        0
+    } else {
+        l.range -= bound
+        l.code -= bound
+        l.odds[i] = (p - (p >> 5)).to_u16()
+        1
+    }
+}
+
+@inline(always)
+priv fn Lzma.tree(mut l: Lzma, input: [u8], from: u64, bits: u64) -> u64 {
+    let n: u64 = 1
+    for _ in 0..bits { n = n << 1 | l.bit(input, from + n) }
+    n - (1 << bits)
+}
+
+/// The same, with the lowest bit first.
+priv fn Lzma.back_tree(mut l: Lzma, input: [u8], from: u64, bits: u64) -> u64 {
+    let n: u64 = 1
+    let v: u64 = 0
+    for i in 0..bits {
+        let b = l.bit(input, from + n)
+        n = n << 1 | b
+        v |= b << i
+    }
+    v
+}
+
+@overflow(wrap)
+priv fn Lzma.even_bits(mut l: Lzma, input: [u8], bits: u64) -> u64 {
+    let v: u64 = 0
+    for _ in 0..bits {
+        if l.range < TOP {
+            l.range <<= 8
+            l.code = l.code << 8 | (if l.at < input.len() { input[l.at].to_u32() } else { 0 })
+            l.at += 1
+        }
+        l.range >>= 1
+        let b: u64 = if l.code >= l.range { 1 } else { 0 }
+        if b == 1 { l.code -= l.range }
+        v = v << 1 | b
+    }
+    v
+}
+
+priv fn Lzma.length(mut l: Lzma, input: [u8], from: u64, place: u64) -> u64 {
+    if l.bit(input, from) == 0 { return 2 + l.tree(input, from + 2 + place * 8, 3) }
+    if l.bit(input, from + 1) == 0 { return 10 + l.tree(input, from + 130 + place * 8, 3) }
+    18 + l.tree(input, from + 258, 8)
+}
+
+/// Unpack onto the end of `out`, until it is `limit` long or a marker comes.
+fn Lzma.run(mut l: Lzma, input: [u8], limit: u64, mut out: Vec<u8>) -> LzmaEnd {
+    while out.len() < limit {
+        // The last bytes were made up.
+        if l.at > input.len() { return .Short }
+        match l.step(input, limit, mut out) {
+            .Full => {},
+            end => return end,
+        }
+    }
+    if l.at > input.len() { .Short } else { .Full }
+}
+
+/// Whether nothing but the end marker may be left.
+fn Lzma.is_drained(l: Lzma) -> bool { l.code == 0 }
+
+/// Unpack one byte or match. `Full` when all is well.
+priv fn Lzma.step(mut l: Lzma, input: [u8], limit: u64, mut out: Vec<u8>) -> LzmaEnd {
+    let done = out.len() - l.base
+    let place = done & l.place_mask
+    if l.bit(input, IS_MATCH + l.state * 16 + place) == 0 {
+        let last: u64 = if done > 0 { out[out.len() - 1].to_u64() } else { 0 }
+        let from = LITERALS + 0x300 * (((done & l.literal_mask) << l.literal_bits) + (last >> (8 - l.literal_bits)))
+        let n: u64 = 1
+        if l.state >= 7 {
+            if l.reps[0] >= done { return .Wrong }
+            let other = out[out.len() - 1 - l.reps[0]].to_u64()
+            while n < 0x100 {
+                let expected = other >> 7 & 1
+                other <<= 1
+                let b = l.bit(input, from + (1 + expected << 8) + n)
+                n = n << 1 | b
+                if b != expected { break }
+            }
+        }
+        while n < 0x100 { n = n << 1 | l.bit(input, from + n) }
+        out.push((n & 0xff).to_u8())
+        l.state = if l.state < 4 { 0 } else if l.state < 10 { l.state - 3 } else { l.state - 6 }
+        return .Full
+    }
+    let len: u64 = 1
+    if l.bit(input, IS_REP + l.state) == 0 {
+        l.reps = [0, l.reps[0], l.reps[1], l.reps[2]]
+        len = l.length(input, LENGTHS, place)
+        l.state = if l.state < 7 { 7 } else { 10 }
+        let slot = l.tree(input, SLOTS + std.num.min(len - 2, 3) * 64, 6)
+        l.reps[0] = slot
+        if slot >= 4 {
+            let bits = slot / 2 - 1
+            let far = (2 | slot & 1) << bits
+            if slot < 14 { far += l.back_tree(input, FAR + far - slot, bits) } else {
+                far += l.even_bits(input, bits - 4) << 4
+                far += l.back_tree(input, ALIGN, 4)
+            }
+            l.reps[0] = far
+            if far == 0xffff_ffff { return .Marker }
+        }
+    } else {
+        if done == 0 { return .Wrong }
+        let short = false
+        if l.bit(input, IS_REP0 + l.state) == 0 {
+            short = l.bit(input, IS_REP0_LONG + l.state * 16 + place) == 0
+        } else {
+            let back = l.reps[1]
+            if l.bit(input, IS_REP1 + l.state) == 1 {
+                if l.bit(input, IS_REP2 + l.state) == 0 { back = l.reps[2] } else {
+                    back = l.reps[3]
+                    l.reps[3] = l.reps[2]
+                }
+                l.reps[2] = l.reps[1]
+            }
+            l.reps[1] = l.reps[0]
+            l.reps[0] = back
+        }
+        if short { l.state = if l.state < 7 { 9 } else { 11 } } else {
+            len = l.length(input, REP_LENGTHS, place)
+            l.state = if l.state < 7 { 8 } else { 11 }
+        }
+    }
+    let back = l.reps[0] + 1
+    if back > done { return .Wrong }
+    let whole = out.len() + len <= limit
+    if !whole { len = limit - out.len() }
+    copy_back(mut out, back, len)
+    if whole { .Full } else { .Wrong }
+}
+
+/// Add `len` bytes that were written `back` bytes ago.
+fn copy_back(mut out: Vec<u8>, back: u64, len: u64) {
+    let from = out.len() - back
+    if len <= back {
+        let at = out.len()
+        out.resize_u8(at + len, 0)
+        out.copy_within(at, from, len)
+        return
+    }
+    for i in from..from + len { out.push(out[i]) }
+}
+
+/// Unpack LZMA2 onto the end of `out`, until it is `limit` long.
+fn unlzma2(input: [u8], limit: u64, mut out: Vec<u8>) -> LzmaEnd {
+    let at: u64 = 0
+    let l = Lzma.new(93, out.len()) ?? return .Wrong
+    let ready = false
+    while out.len() < limit {
+        if at >= input.len() { return .Short }
+        let kind = input[at].to_u64()
+        if kind == 0 { return .Marker }
+        if kind < 0x80 {
+            if kind > 2 { return .Wrong }
+            if input.len() - at < 3 { return .Short }
+            let len = std.bytes.load_u16_be(input, at + 1).to_u64() + 1
+            if kind == 1 { l.base = out.len() }
+            let end = std.num.min(at + 3 + len, input.len())
+            out.push_bytes(input[at + 3..end])
+            if end - at - 3 < len { return .Short }
+            at = end
+            continue
+        }
+        if input.len() - at < 6 { return .Short }
+        let size = ((kind & 31) << 16 | std.bytes.load_u16_be(input, at + 1).to_u64()) + 1
+        let packed = std.bytes.load_u16_be(input, at + 3).to_u64() + 1
+        at += 5
+        let change = kind >> 5 & 3
+        if change == 3 { l.base = out.len() }
+        if change >= 2 {
+            if !l.setup(input[at]) { return .Wrong }
+            ready = true
+            at += 1
+        } else if !ready { return .Wrong } else if change == 1 { l.reset() }
+        let end = std.num.min(at + packed, input.len())
+        if !l.start(input[0..end], at) { return .Wrong }
+        let result = l.run(input[0..end], out.len() + size, mut out)
+        if !(result is .Full) { return result }
+        at = end
+    }
+    .Full
+}
+
+/// Unpack lzip. Nothing when it doesn't start like it. Like `sorairolake/lzip-go`, this takes the
+/// size from the end of the file and doesn't check the sum.
+fn unlzip(input: [u8], fault: str) -> Option<Stream> {
+    if input.len() < 6 || input[0..4] != b"LZIP" || input[4] != 1 || !fault.is_empty() { return .None }
+    let dictionary: u64 = 1 << (input[5] & 31).to_u64()
+    dictionary -= dictionary / 16 * (input[5] >> 5).to_u64()
+    if dictionary < 4096 || dictionary > 1 << 29 || input.len() < 6 + 16 { return .None }
+    let size = std.bytes.load_u64_le(input, input.len() - 16)
+    let l = Lzma.new(93, 0) ?? return .None
+    if !l.start(input, 6) { return .None }
+    let s = Stream {}
+    let end = l.run(input, size, mut s.text)
+    if end is .Full && !l.is_drained() {
+        // Only the marker may follow.
+        let more = s.text.len()
+        end = if l.step(input, std.u64.MAX, mut s.text) is .Marker { .Full } else { .Wrong }
+        s.text.truncate(more)
+    } else if end is .Marker { end = .Wrong }
+    s.end = match end {
+        .Full => End {},
+        .Short => End { fault: "unexpected EOF", late: true },
+        _ => End { fault: "lzma: wrong uncompressed data size", late: true },
+    }
+    .Some(s)
+}

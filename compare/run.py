@@ -5,7 +5,7 @@ sides are sorted first.
 
     compare/run.py --ref PATH [--new PATH] [--src GITLEAKS_SOURCE] [--seed N] [--count N] [GROUP...]
 """
-import argparse, base64, csv, io, json, multiprocessing, os, random, re, shutil, string, subprocess, sys, tempfile, urllib.parse
+import argparse, base64, bz2, csv, functools, gzip, io, json, lzma, multiprocessing, os, random, re, shutil, string, struct, subprocess, sys, tarfile, tempfile, urllib.parse, zipfile, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FORMATS = ["json", "csv", "junit", "sarif"]
@@ -259,6 +259,134 @@ rm no-end; ln -s moved.py no-end; git add -A; git commit -qm 'to link' --date '2
     yield Case(["git"], f, setup=more + "printf '[extend]\\nuseDefault = true\\n[allowlist]\\ncommits = [\"%s\"]\\n' $(git rev-list HEAD | tail -1 | tr a-f A-F) > .gitleaks.toml")
     yield Case(["git"], f, {"PATH": "/nope"}, setup=more)
 
+# Archives. Those that Python can't write need a program, and are left out when it isn't there.
+
+def piped(*argv):
+    def pack(data, rng): return subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
+    return pack if shutil.which(argv[0]) else None
+
+# Built from `compare/pack`.
+PACK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "pack")
+
+def pack_flushed(data, rng):
+    """Deflate with pauses in it, as from a server."""
+    c = zlib.compressobj(rng.randint(0, 9), zlib.DEFLATED, 31)
+    out = b""
+    while data:
+        n = rng.choice([1, 100, 40_000, 200_000])
+        out += c.compress(data[:n]) + c.flush(rng.choice([zlib.Z_SYNC_FLUSH, zlib.Z_FULL_FLUSH, zlib.Z_NO_FLUSH]))
+        data = data[n:]
+    return out + c.flush()
+
+def pack_members(data, rng, pack=lambda d: gzip.compress(d)):
+    cut = rng.randint(0, len(data))
+    return pack(data[:cut]) + pack(data[cut:])
+
+SQUEEZERS = {"gz": lambda d, rng: gzip.compress(d, rng.randint(0, 9)), "flushed.gz": pack_flushed, "members.gz": pack_members, "zz": lambda d, rng: zlib.compress(d, rng.randint(0, 9)), "xz": lambda d, rng: lzma.compress(d),
+             "bz2": lambda d, rng: bz2.compress(d, rng.randint(1, 9)), "members.bz2": functools.partial(pack_members, pack=bz2.compress), "zst": piped("zstd", "-c"), "lz4": piped("lz4", "-c"), "linked.lz4": piped("lz4", "-c", "-BD", "-B4"), } | {k: piped(PACK, k) for k in ("br", "sz", "mz", "lz")}
+SQUEEZERS = {k: v for k, v in SQUEEZERS.items() if v}
+
+def pack_tar(files, rng):
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=rng.choice([tarfile.USTAR_FORMAT, tarfile.GNU_FORMAT, tarfile.PAX_FORMAT])) as t:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime = len(data), 1_700_000_000
+            try: t.addfile(info, io.BytesIO(data))
+            except (ValueError, UnicodeEncodeError): pass
+        for name, kind in (("folder", tarfile.DIRTYPE), ("link", tarfile.SYMTYPE), ("hard", tarfile.LNKTYPE)):
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = kind, "a.py"
+            t.addfile(info)
+    return out.getvalue()
+
+def pack_zip(files, rng):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.mkdir("folder")
+        for name, data in files.items():
+            info = zipfile.ZipInfo(name)
+            info.external_attr = 0o100644 << 16
+            info.compress_type = rng.choice([zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2])
+            # A stream can't go back to write the sizes.
+            with z.open(info, "w", force_zip64=rng.random() < .2) as f: f.write(data)
+    return out.getvalue()
+
+def pack_7z(files, rng):
+    with tempfile.TemporaryDirectory() as folder:
+        for name, data in files.items():
+            path = os.path.join(folder, "in", name.strip("/").replace("..", "up"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f: f.write(data)
+        method = rng.choice([[], ["-mx=1"], ["-m0=LZMA"], ["-m0=BZip2"], ["-m0=Deflate"], ["-m0=Copy"], ["-ms=off"], ["-mhc=off"], ["-m0=BCJ", "-m1=LZMA2"], ["-m0=Delta:4", "-m1=LZMA2"], ["-m0=PPMd"], ["-m0=ARM64", "-m1=LZMA2"]])
+        subprocess.run([shutil.which("7zz") or "7z", "a", "-mmt=1", *method, "../out.7z", "."], cwd=folder + "/in", check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        with open(folder + "/out.7z", "rb") as f: return f.read()
+
+BUNDLERS = {"tar": pack_tar, "zip": pack_zip}
+if shutil.which("7zz") or shutil.which("7z"): BUNDLERS["7z"] = pack_7z
+
+def pack_file(name, data, rng):
+    kind = rng.choice(list(SQUEEZERS))
+    return f"{name}.{kind}", SQUEEZERS[kind](data, rng)
+
+def pack_folder(name, files, rng):
+    kind = rng.choice(list(BUNDLERS))
+    data = BUNDLERS[kind](files, rng)
+    if kind != "tar" or rng.random() < .5: return f"{name}.{kind}", data
+    return pack_file(f"{name}.tar", data, rng)
+
+def damage(data, rng):
+    if not data: return data
+    how = rng.randrange(4)
+    at = rng.randrange(len(data)) if rng.random() < .6 else max(0, len(data) - rng.randint(1, 600))
+    if how < 2: return data[:at]
+    if how == 2: return data[:at] + bytes([data[at] ^ 1 << rng.randrange(8)]) + data[at + 1:]
+    return data[:at] + rng.randbytes(rng.randint(1, 50)) + data[at:]
+
+def archive_cases(rng, args):
+    big = b"".join(f"line {i} {SAMPLE if i % 700 == 0 else 'x' * (i * 7919 % 90)}\n".encode() for i in range(9_000))
+    gaps = (SAMPLE.encode() + b"word " * 9_000 + b"\n\n") * 12
+    inner = {"a.py": SAMPLE.encode(), "deep/er/b.txt": big, "./x/../c": SAMPLE.encode(), "node_modules/n.js": SAMPLE.encode(), "empty": b"", "bin": b"\x7fELF" + b"\0" * 60 + SAMPLE.encode(), "p.png": SAMPLE.encode(), "\xc5\xbc.txt": gaps, "/abs": SAMPLE.encode(),
+             "../up": SAMPLE.encode(), "n" * 90 + "/" + "m" * 120: SAMPLE.encode(), "back\\slash": SAMPLE.encode()}
+    folder = os.path.join(args.src, "testdata", "archives")
+    for name in sorted(os.listdir(folder)):
+        if os.path.isdir(os.path.join(folder, name)): continue
+        with open(os.path.join(folder, name), "rb") as f: data = f.read()
+        for depth in (0, 1, 2, 3, 8): yield Case(["dir", "-v", "-l", "trace", "--max-archive-depth", str(depth)], {name: data})
+    packed = {f"{n}.{kind}": pack(data, rng) for n, data in (("a", SAMPLE.encode()), ("b", big), ("g", gaps), ("e", b""), ("r", rng.randbytes(300_000) + SAMPLE.encode())) for kind, pack in SQUEEZERS.items()}
+    packed |= {f"t{i}.{kind}": pack(inner, rng) for i in range(6) for kind, pack in BUNDLERS.items()}
+    packed |= {f"t.tar.{kind}": pack(pack_tar(inner, rng), rng) for kind, pack in SQUEEZERS.items()}
+    packed["none.zip"], packed["none.tar"] = pack_zip({}, rng), pack_tar({}, rng)
+    for name, data in packed.items():
+        for depth in (1, 9): yield Case(["dir", "-l", "trace", "-r", "-", "-f", "json", "--max-archive-depth", str(depth)], {name: data})
+        yield Case(["dir", "-l", "trace", "-r", "-", "-f", "json", "--max-archive-depth", "9"], {"o.tar": pack_tar({"first": SAMPLE.encode(), name: data, "last": SAMPLE.encode()}, rng), "o.zip": pack_zip({"first": SAMPLE.encode(), name: data, "last": SAMPLE.encode()}, rng)})
+    # Names that only look like it.
+    for name in ("config.browser.ts", "a.gz", "a.zip", "a.tar", "a.7z", "a.rar", "a.xz", "a.zst", "a.bz2", "a.lz4", "a.sz", "a.lz", "a.mz", "a.zz", "a.tar.gz", "a.zip.gz", "a.tar.xz", "a.br.zip"):
+        for data in (SAMPLE.encode(), b"", b"\n", big, gaps): yield Case(["dir", "-l", "trace", "--max-archive-depth", "2"], {name: data, "z.txt": SAMPLE})
+    setup = REPO + "git rm -q t0.zip; git commit -qm 'remove'\ncp t0.tar again.tar; printf x >> again.tar; git add -A; git commit -qm 'more'\necho >> a.gz; cp t0.tar new.tar; git add new.tar\n"
+    some = {n: packed[n] for n in ("t0.zip", "t0.tar", "a.gz", "t.tar.gz", "b.bz2")} | {"x.bin": b"\0" + SAMPLE.encode(), "n.browser.js": SAMPLE.encode(), "bad.zip": b"\0" + SAMPLE.encode()}
+    for depth in ("0", "1", "4"):
+        for argv in (["git", "-l", "trace", "-r", "-", "-f", "json"], ["git", "-v"], ["git", "--staged", "-v", "-l", "debug"], ["git", "--pre-commit", "-v", "-l", "debug"], ["git", "--log-opts=-1", "-v"]): yield Case(argv + ["--max-archive-depth", depth], some, setup=setup)
+
+def packed_cases(rng, args):
+    """Random archives in archives, many of them broken."""
+    rules = samples(args)
+    names = ["a.txt", "b/c.py", "d.tf", "e.yaml", "f.md", "node_modules/x.js", "h.json", "i.ipynb", "x.p12"]
+    def text():
+        out = b"".join(random_text(rng, rules) for _ in range(rng.randint(1, 5)))
+        if rng.random() < .4:
+            gap = rng.choice([b"\n", b"\n\n", b" \n", b"word ", b"\r\n\r\n", b"  "])
+            for _ in range(rng.randint(1, 4)): out += gap * (rng.choice([rng.randint(0, 40_000), rng.randint(30_000, 33_000), rng.randint(95_000, 103_000)]) // len(gap)) + random_text(rng, rules)
+        return out
+    def thing(depth):
+        kind = rng.random()
+        if depth == 0 or kind < .3:
+            name, data = rng.choice(names), text()
+        elif kind < .6: name, data = pack_file(rng.choice(names), text(), rng)
+        else: name, data = pack_folder(f"in{depth}", dict(thing(depth - 1) for _ in range(rng.randint(1, 5))), rng)
+        return name, damage(data, rng) if rng.random() < .12 else data
+    for _ in range(args.count): yield Case(["dir", "-l", "debug", "-r", "-", "-f", "json", "--max-archive-depth", rng.choice("123456")], dict(thing(rng.randint(1, 3)) for _ in range(rng.randint(1, 3))))
+
 # Random text that rules are likely to match.
 
 def load_rules(args):
@@ -359,7 +487,7 @@ def random_cases(rng, args):
         if rng.random() < .1: argv += [f"--redact={rng.randint(0, 110)}"]
         yield Case(argv, files, setup=setup)
 
-GROUPS = {"flags": flag_cases, "text": text_cases, "config": config_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "random": random_cases}
+GROUPS = {"flags": flag_cases, "text": text_cases, "config": config_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "random": random_cases}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
