@@ -37,6 +37,8 @@ priv struct FileJob {
     path: Vec<u8>
     /// Where `path` leads, if it is a symlink.
     real: Option<Vec<u8>>
+    /// Whether it is certain to be an ordinary file, which has nothing more after a short read.
+    plain: bool
 }
 
 /// The work that is left, for all workers.
@@ -231,7 +233,7 @@ priv fn Detector.visit(d: Detector, mut w: Worker, path: [u8], kind: u8, mut job
         w.say(path, .Debug, if folder { "skipping directory: global allowlist" } else { "skipping file: global allowlist" }, [])
         return
     }
-    if folder { jobs.push(Job.Folder { path: path.to_vec() }) } else { files.push(FileJob { path: path.to_vec(), real }) }
+    if folder { jobs.push(Job.Folder { path: path.to_vec() }) } else { files.push(FileJob { path: path.to_vec(), real, plain: kind == DT_FILE }) }
 }
 
 priv const FILES_PER_JOB: u64 = 16
@@ -251,7 +253,7 @@ priv fn Detector.scan_file(d: Detector, mut w: Worker, board: Board, f: FileJob)
         let fd = std.os.open_bytes(origin.file, std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?
         defer std.os.close_quiet(move fd)
         if packing_of(origin.file) is .Some(_) { if d.options.max_archive_depth < 1 { 0 } else { read_open(fd, mut w.text)? } } else {
-            let len = read_some(fd, mut w.text, 0)?
+            let len = read_some(fd, mut w.text, 0, f.plain)?
             if len == LONG_FILE {
                 d.cut_file(mut w, board, f, origin, fd)?
                 std.u64.MAX
@@ -280,13 +282,15 @@ priv fn grow(mut text: Vec<u8>, len: u64) { text.resize_u8(len, 0) }
 
 /// Read on until `text` has `LONG_FILE` bytes, or up to the end of the file. The first `have` bytes are there already.
 /// Returns how many there are then.
-priv fn read_some(fd: std.os.Fd, mut text: Vec<u8>, have: u64) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
+priv fn read_some(fd: std.os.Fd, mut text: Vec<u8>, have: u64, plain: bool) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
     let len = have
     while len < LONG_FILE {
         if len == text.len() { grow(mut text, std.num.min(4 * len, LONG_FILE)) }
-        let n = fd.read(mut text[len..std.num.min(text.len(), LONG_FILE)])?
+        let most = std.num.min(text.len(), LONG_FILE)
+        let n = fd.read(mut text[len..most])?
         if n == 0 { break }
         len += n
+        if plain && len < most { break }
     }
     len
 }
@@ -307,7 +311,7 @@ priv fn Detector.cut_file(d: Detector, mut w: Worker, board: Board, f: FileJob, 
             base += gone
             cutter.at = 0
             cutter.ahead -= gone
-            len = read_some(fd, mut w.text, len - gone)?
+            len = read_some(fd, mut w.text, len - gone, f.plain)?
         }
         match cutter.next(w.text[0..len]) {
             .Chunk { chunk } => {
