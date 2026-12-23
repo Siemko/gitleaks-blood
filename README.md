@@ -86,6 +86,8 @@ pub fn main() fails { gitleaks.BadConfig, envspec.SyntaxError, std.sys.IoError }
 - **Order.** Findings come sorted by path. The original's order changes from run to run.
 - **Report templates.** `genPrivateKey`, the functions for certificates, `buildCustomCert`, `bcrypt` and `htpasswd`
   say that they aren't supported yet. `keys` and `values` are sorted, which is random in Go.
+  Putting a map into itself with `set` is an error instead of a crash. A time printed with a verb that doesn't fit
+  shows `<nil>` where Go shows its tables for the time zone.
 - **`--diagnostics`** checks its arguments, but can't write Go's profiles.
 - **Archives**, which are only read with `--max-archive-depth`. RAR isn't supported yet. What could be read of a damaged
   zstd file before the damage isn't scanned, and some messages about damaged files differ. In 7z files packed with BCJ2,

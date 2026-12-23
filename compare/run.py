@@ -5,7 +5,7 @@ sides are sorted first.
 
     compare/run.py --ref PATH [--new PATH] [--src GITLEAKS_SOURCE] [--seed N] [--count N] [GROUP...]
 """
-import argparse, base64, bz2, csv, functools, gzip, io, json, lzma, multiprocessing, os, random, re, shutil, string, struct, subprocess, sys, tarfile, tempfile, urllib.parse, zipfile, zlib
+import argparse, base64, bz2, csv, functools, gzip, io, json, lzma, multiprocessing, os, random, re, shutil, string, struct, subprocess, sys, tarfile, tempfile, time, urllib.parse, zipfile, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FORMATS = ["json", "csv", "junit", "sarif"]
@@ -98,6 +98,14 @@ OTHER_RUN = "matches another run of the original"
 
 def varies(case): return sys.platform == "linux" and case.argv[0] == "git" and "--max-archive-depth" in case.argv
 
+def tells_time(args, case, home, a, b):
+    """Whether the output only differs in the clock: the original's changes too, and only in numbers."""
+    if "template" not in case.argv: return False
+    time.sleep(1.1)
+    again = run(args.ref, case, home)
+    blank = lambda r: re.sub(r"0x[0-9a-f]+|[0-9]+", "0", str(r))
+    return again != a and blank(again) == blank(a) == blank(b)
+
 def check(job):
     index, case, args = job
     home = os.path.join(args.work, f"c{os.getpid()}")
@@ -105,6 +113,7 @@ def check(job):
     except subprocess.CalledProcessError as e: return index, f"setup failed: {e.stderr.decode()}"
     if a == b: return index, None
     if varies(case) and any(run(args.ref, case, home) == b for _ in range(RUNS)): return index, OTHER_RUN
+    if tells_time(args, case, home, a, b): return index, None
     text = [str(case)]
     for key in a:
         if a[key] == b[key]: continue
