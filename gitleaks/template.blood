@@ -46,7 +46,7 @@ struct TplPipe {
     commands: Vec<TplCommand>
 }
 
-struct TplCommand { args: Vec<TplTerm> }
+struct TplCommand { at: u64, args: Vec<TplTerm> }
 
 enum TplTerm {
     Dot { at: u64 },
@@ -183,14 +183,14 @@ priv fn TplLexer.skip_spaces(mut l: TplLexer, text: [u8]) {
 
 priv fn tpl_space(c: u32) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 
-priv fn in_group(c: u32, name: str) -> bool {
+fn in_group(c: u32, name: str) -> bool {
     let ranges = regex.ucd.general_ranges(name)
     for i in 0..ranges.len() { if ranges.get(i).lo <= c.to_u64() && c.to_u64() < ranges.get(i).hi { return true } }
     false
 }
 
 /// Whether Go takes this as part of a name.
-priv fn in_word(c: u32) -> bool {
+fn in_word(c: u32) -> bool {
     if c < 128 { return is_word(c.to_u8()) || c == '_' }
     c != NO_CHAR && (in_group(c, "L") || in_group(c, "Nd"))
 }
@@ -720,6 +720,7 @@ priv fn TplReader.pipe(mut r: TplReader, mut l: TplLexer, text: [u8], context: s
 }
 
 priv fn TplReader.command(mut r: TplReader, mut l: TplLexer, text: [u8]) -> TplCommand fails { BadTemplate } {
+    let at = r.peek_word(mut l, text).from
     let args: Vec<TplTerm> = []
     while true {
         r.peek_word(mut l, text)
@@ -730,7 +731,7 @@ priv fn TplReader.command(mut r: TplReader, mut l: TplLexer, text: [u8]) -> TplC
         break
     }
     if args.is_empty() { fail r.bad("empty command") }
-    TplCommand { args }
+    TplCommand { at, args }
 }
 
 priv fn TplReader.operand(mut r: TplReader, mut l: TplLexer, text: [u8]) -> Option<TplTerm> fails { BadTemplate } {

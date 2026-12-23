@@ -330,14 +330,28 @@ priv fn create_file(path: [u8]) -> std.os.Fd needs { std.os.Libc } fails { std.o
 
 pub fn Report.write(r: Report, findings: Vec<gitleaks.Finding>, config: gitleaks.Config, console: Console) needs { std.os.Libc, std.sys.Clock } fails { Quit } {
     if r.format.is_empty() { return }
+    let problem: Option<str> = .None
     let out = match r.format {
+        "template" => {
+            let made = std.bytes.Bytes.new()
+            if r.template is .Some(t) {
+                let (text, flaw) = t.render(findings)
+                made.push_bytes(text)
+                problem = flaw
+            }
+            made
+        },
         "csv" => gitleaks.csv_report(findings),
         "junit" => gitleaks.junit_report(findings),
         "sarif" => gitleaks.sarif_report(findings, config),
         _ => gitleaks.json_report(findings),
     }
     let shown = std.text.from_utf8_lossy(r.path)
-    if shown == "-" { return write_quietly(1, out.view_of()) }
+    if shown == "-" {
+        write_quietly(1, out.view_of())
+        if problem is .Some(message) { fail console.fatal("failed to write report", message) }
+        return
+    }
     try {
         let fd = create_file(r.path)?
         defer std.os.close_quiet(move fd)
@@ -345,4 +359,5 @@ pub fn Report.write(r: Report, findings: Vec<gitleaks.Finding>, config: gitleaks
     } catch {
         std.os.Errno { code } => fail console.fatal("failed to write report", "open $shown: ${gitleaks.go_errno(code)}"),
     }
+    if problem is .Some(message) { fail console.fatal("failed to write report", message) }
 }

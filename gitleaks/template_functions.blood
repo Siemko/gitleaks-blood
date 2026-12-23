@@ -27,3 +27,1355 @@ fn is_template_function(name: str) -> bool {
     for f in TEMPLATE_FUNCTIONS { if f == name { return true } }
     false
 }
+
+/// The types of the parameters. The last one can come any number of times after `...`.
+fn function_types(name: str) -> str {
+    match name {
+        "and" | "or" | "call" | "index" | "eq" => "value ...value",
+        "not" | "len" => "value",
+        "ne" | "lt" | "le" | "gt" | "ge" => "value value",
+        "html" | "js" | "print" | "println" | "urlquery" | "quote" | "squote" | "cat" | "add" | "addf" | "coalesce" | "all" | "any" | "tuple" | "list" | "dict" | "concat" | "dig" => "...any",
+        "printf" => "string ...any",
+        "hello" | "now" | "uuidv4" => "",
+        "ago" | "htmlDate" | "duration" | "durationRound" | "toString" | "int64" | "int" | "float64" | "toDecimal" | "toStrings" | "add1" | "add1f" | "ceil" | "floor" | "sortAlpha" | "empty" | "toJson" | "toPrettyJson" | "toRawJson"
+            | "mustToJson" | "mustToPrettyJson" | "mustToRawJson" | "deepCopy" | "mustDeepCopy" | "typeOf" | "kindOf" | "compact" | "mustCompact" | "first" | "mustFirst" | "rest" | "mustRest" | "last" | "mustLast" | "initial"
+            | "mustInitial" | "reverse" | "mustReverse" | "uniq" | "mustUniq" => "any",
+        "date" => "string any",
+        "date_in_zone" | "dateInZone" => "string any string",
+        "date_modify" | "dateModify" | "must_date_modify" | "mustDateModify" => "string time",
+        "htmlDateInZone" => "any string",
+        "toDate" | "mustToDate" | "trimall" | "trimAll" | "trimSuffix" | "trimPrefix" | "contains" | "hasPrefix" | "hasSuffix" | "split" | "splitList" | "regexMatch" | "mustRegexMatch" | "regexFind" | "mustRegexFind"
+            | "semverCompare" | "encryptAES" | "decryptAES" | "htpasswd" => "string string",
+        "unixEpoch" => "time",
+        "abbrev" | "trunc" | "repeat" | "wrap" | "indent" | "nindent" => "int string",
+        "abbrevboth" | "substr" => "int int string",
+        "trim" | "upper" | "lower" | "title" | "untitle" | "nospace" | "initials" | "swapcase" | "shuffle" | "snakecase" | "camelcase" | "kebabcase" | "sha1sum" | "sha256sum" | "sha512sum" | "adler32sum" | "atoi" | "fromJson"
+            | "mustFromJson" | "base" | "dir" | "clean" | "ext" | "isAbs" | "osBase" | "osClean" | "osDir" | "osExt" | "osIsAbs" | "b64enc" | "b64dec" | "b32enc" | "b32dec" | "bcrypt" | "genPrivateKey" | "semver" | "fail"
+            | "regexQuoteMeta" | "urlParse" => "string",
+        "randAlphaNum" | "randAlpha" | "randAscii" | "randNumeric" | "until" | "randBytes" => "int",
+        "wrapWith" => "int string string",
+        "replace" | "regexReplaceAll" | "mustRegexReplaceAll" | "regexReplaceAllLiteral" | "mustRegexReplaceAllLiteral" => "string string string",
+        "plural" => "string string int",
+        "seq" => "...int",
+        "splitn" => "string int string",
+        "untilStep" => "int int int",
+        "sub" | "div" | "mod" | "append" | "push" | "mustAppend" | "mustPush" | "prepend" | "mustPrepend" | "has" | "mustHas" | "deepEqual" => "any any",
+        "mul" | "subf" | "divf" | "mulf" | "biggest" | "max" | "min" | "maxf" | "minf" | "default" | "without" | "mustWithout" | "slice" | "mustSlice" => "any ...any",
+        "randInt" => "int int",
+        "round" => "any int ...float64",
+        "join" | "typeIs" | "typeIsLike" | "kindIs" => "string any",
+        "ternary" => "any any bool",
+        "get" | "unset" | "hasKey" => "dict string",
+        "set" => "dict string any",
+        "pluck" => "string ...dict",
+        "keys" => "...dict",
+        "pick" | "omit" => "dict ...string",
+        "merge" | "mergeOverwrite" | "mustMerge" | "mustMergeOverwrite" => "dict ...dict",
+        "values" | "urlJoin" => "dict",
+        "chunk" | "mustChunk" => "int any",
+        "derivePassword" => "int64 string string string string",
+        "buildCustomCert" => "string string",
+        "genCA" => "string int",
+        "genCAWithKey" => "string int string",
+        "regexFindAll" | "mustRegexFindAll" | "regexSplit" | "mustRegexSplit" => "string string int",
+        _ => "...any",
+    }
+}
+
+priv const NIL_PANIC: str = "runtime error: invalid memory address or nil pointer dereference"
+
+priv fn wrong(move message: str) -> BadTemplate { BadTemplate { message } }
+
+priv fn text_at(args: Vec<GoValue>, i: u64) -> Vec<u8> { if args[i] is .Str(t) { t.clone() } else { [] } }
+
+priv fn int_at(args: Vec<GoValue>, i: u64) -> i64 { match args[i] { .Int(n) | .Int64(n) => n, _ => 0 } }
+
+priv fn dict_at(args: Vec<GoValue>, i: u64) -> u64 { if args[i] is .Dict(id) { id } else { NO_ID } }
+
+priv fn texts_value(mut h: GoHeap, list: Vec<Vec<u8>>) -> GoValue { h.new_list(.Text, [GoValue.Str(t.clone()) for t in list]) }
+
+/// Call a function whose arguments have the right types. The message of a mistake is only what it says itself.
+fn call_function(mut h: GoHeap, name: str, given: Vec<GoValue>) -> GoValue fails { BadTemplate } {
+    match name {
+        "index" => { return index_value(h, given)? },
+        "len" => { return length_value(h, given[0])? },
+        "eq" | "ne" | "lt" | "le" | "gt" | "ge" => { return GoValue.Bool(compared(h, name, given)?) },
+        "not" => { return GoValue.Bool(!go_true(h, given[0])) },
+        _ => {},
+    }
+    let a = [v.unboxed() for v in given]
+    match name {
+        "print" => GoValue.Str(go_sprint(h, a)),
+        "println" => GoValue.Str(go_sprintln(h, a)),
+        "printf" => GoValue.Str(go_sprintf(h, text_at(a, 0), [a[i].clone() for i in 1..a.len()])),
+        "html" => GoValue.Str(html_escape(joined_args(h, a))),
+        "js" => GoValue.Str(js_escape(joined_args(h, a))),
+        "urlquery" => GoValue.Str(query_escape(joined_args(h, a))),
+        "hello" => text_value("Hello!"),
+        "abbrev" => GoValue.Str(abbreviate(text_at(a, 1), 0, int_at(a, 0))),
+        "abbrevboth" => {
+            let (left, right) = (int_at(a, 0), int_at(a, 1))
+            GoValue.Str(if right < 4 || (left > 0 && right < 7) { text_at(a, 2) } else { abbreviate(text_at(a, 2), left, right) })
+        },
+        "trunc" => {
+            let (c, s) = (int_at(a, 0), text_at(a, 1))
+            let n = s.len().to_i64()
+            if c < 0 && n + c > 0 { GoValue.Str(s[(n + c).to_u64()..s.len()].to_vec()) } else if c >= 0 && n > c { GoValue.Str(s[0..c.to_u64()].to_vec()) } else { GoValue.Str(s) }
+        },
+        "trim" => GoValue.Str(trim_space(text_at(a, 0)).to_vec()),
+        "upper" => GoValue.Str(upper_bytes(text_at(a, 0))),
+        "lower" => GoValue.Str(lower_bytes(text_at(a, 0))),
+        "title" => GoValue.Str(title_case(text_at(a, 0))),
+        "untitle" => GoValue.Str(untitle(text_at(a, 0))),
+        "swapcase" => GoValue.Str(swap_case(text_at(a, 0))),
+        "substr" => GoValue.Str(go_substr(text_at(a, 2), int_at(a, 0), int_at(a, 1))?),
+        "repeat" => {
+            let n = int_at(a, 0)
+            if n < 0 { fail wrong("strings: negative Repeat count") }
+            let s = text_at(a, 1)
+            let out: Vec<u8> = []
+            for _ in 0..n.to_u64() { out.push_bytes(s) }
+            GoValue.Str(out)
+        },
+        "trimall" | "trimAll" => GoValue.Str(trim_set(text_at(a, 1), text_at(a, 0))),
+        "trimSuffix" => {
+            let (end, s) = (text_at(a, 0), text_at(a, 1))
+            GoValue.Str(if s.len() >= end.len() && s[s.len() - end.len()..s.len()] == end[0..end.len()] { s[0..s.len() - end.len()].to_vec() } else { s })
+        },
+        "trimPrefix" => {
+            let (start, s) = (text_at(a, 0), text_at(a, 1))
+            GoValue.Str(if s.len() >= start.len() && s[0..start.len()] == start[0..start.len()] { s[start.len()..s.len()].to_vec() } else { s })
+        },
+        "nospace" => {
+            let s = text_at(a, 0)
+            let out: Vec<u8> = []
+            let kept: u64 = 0
+            // The original looks at bytes, not characters.
+            for b in s {
+                if !is_space(b.to_u32()) {
+                    push_rune(mut out, b.to_u32())
+                    kept += 1
+                }
+            }
+            GoValue.Str(if kept == s.len() { s } else { out })
+        },
+        "initials" => {
+            let out: Vec<u8> = []
+            let gap = true
+            for b in text_at(a, 0) {
+                if is_space(b.to_u32()) { gap = true } else if gap {
+                    push_rune(mut out, b.to_u32())
+                    gap = false
+                }
+            }
+            GoValue.Str(out)
+        },
+        "snakecase" => GoValue.Str(split_case(text_at(a, 0), '_')),
+        "kebabcase" => GoValue.Str(split_case(text_at(a, 0), '-')),
+        "camelcase" => GoValue.Str(pascal_case(text_at(a, 0))),
+        "wrap" => GoValue.Str(wrap_text(text_at(a, 1), int_at(a, 0), b"\n", false)),
+        "wrapWith" => GoValue.Str(wrap_text(text_at(a, 2), int_at(a, 0), if text_at(a, 1).is_empty() { b"\n".to_vec() } else { text_at(a, 1) }, true)),
+        "contains" => GoValue.Bool(index_of(text_at(a, 1), text_at(a, 0)).is_some()),
+        "hasPrefix" => {
+            let (part, s) = (text_at(a, 0), text_at(a, 1))
+            GoValue.Bool(s.len() >= part.len() && s[0..part.len()] == part[0..part.len()])
+        },
+        "hasSuffix" => {
+            let (part, s) = (text_at(a, 0), text_at(a, 1))
+            GoValue.Bool(s.len() >= part.len() && s[s.len() - part.len()..s.len()] == part[0..part.len()])
+        },
+        "quote" => GoValue.Str(join_bytes([go_sprintf(h, b"%q", [GoValue.Str(go_show(h, v))]) for v in a if !(v is .None)], b" ")),
+        "squote" => GoValue.Str(join_bytes([go_sprintf(h, b"'%v'", [v.clone()]) for v in a if !(v is .None)], b" ")),
+        "cat" => {
+            let format = join_bytes([b"%v".to_vec() for v in a if !(v is .None)], b" ")
+            GoValue.Str(go_sprintf(h, format, [v.clone() for v in a if !(v is .None)]))
+        },
+        "indent" | "nindent" => {
+            let n = int_at(a, 0)
+            if n < 0 { fail wrong("strings: negative Repeat count") }
+            let pad: Vec<u8> = Vec.filled(n.to_u64(), ' ')
+            let line = b"\n".to_vec()
+            line.push_bytes(pad)
+            let out = if name == "indent" { pad } else { line.clone() }
+            out.push_bytes(replace_all(text_at(a, 1), b"\n", line))
+            GoValue.Str(out)
+        },
+        "replace" => GoValue.Str(replace_all(text_at(a, 2), text_at(a, 0), text_at(a, 1))),
+        "plural" => if int_at(a, 2) == 1 { a[0].clone() } else { a[1].clone() },
+        "toString" => GoValue.Str(go_show(h, a[0])),
+        "atoi" => GoValue.Int(go_atoi(text_at(a, 0))),
+        "int64" => GoValue.Int64(as_int(a[0])),
+        "int" => GoValue.Int(as_int(a[0])),
+        "float64" => GoValue.F64(as_float(a[0])),
+        "seq" => {
+            let n = [int_at(a, i) for i in 0..a.len()]
+            let (start, stop, step): (i64, i64, i64) = match n.len() {
+                1 => (1, n[0], if n[0] < 1 { 0 - 1 } else { 1 }),
+                2 => (n[0], n[1], if n[1] < n[0] { 0 - 1 } else { 1 }),
+                3 => (n[0], n[2], n[1]),
+                _ => { return text_value("") },
+            }
+            let down = stop < start
+            if n.len() == 3 && down && step > 0 { return text_value("") }
+            let list = until_step(start, if down { stop - 1 } else { stop + 1 }, step)
+            text_value(std.text.join(["$i" for i in list], " "))
+        },
+        "toDecimal" => {
+            let digits = go_show(h, a[0])
+            GoValue.Int64(parse_base(digits, 8) ?? 0)
+        },
+        "split" | "splitn" => {
+            let parts = if name == "split" { go_split(text_at(a, 1), text_at(a, 0), -1) } else { go_split(text_at(a, 2), text_at(a, 0), int_at(a, 1)) }
+            let words: Vec<(Vec<u8>, Vec<u8>)> = []
+            for i in 0..parts.len() { words.push((std.bytes.of_str("_$i"), parts[i].clone())) }
+            GoValue.Words(words)
+        },
+        "splitList" => texts_value(mut h, go_split(text_at(a, 1), text_at(a, 0), -1)),
+        "toStrings" => as_texts(mut h, a[0]),
+        "join" => {
+            let list = as_texts(mut h, a[1])
+            GoValue.Str(join_bytes([go_show(h, v) for v in list_items(h, list)], text_at(a, 0)))
+        },
+        "sortAlpha" => {
+            let is_list = a[0] is .List { .. }
+            let list = as_texts(mut h, a[0])
+            if !is_list { return list }
+            // The original sorts a list of texts in place, so everyone sees that.
+            if list is .List { id, from, to, .. } && id != NO_ID {
+                let sorted = [text_at(h.lists[id], i) for i in from..to]
+                sorted.sort()
+                for i in 0..sorted.len() { h.lists[id][from + i] = GoValue.Str(sorted[i].clone()) }
+            }
+            list
+        },
+        "until" => {
+            let n = int_at(a, 0)
+            h.new_list(.Int, [GoValue.Int(i) for i in until_step(0, n, if n < 0 { 0 - 1 } else { 1 })])
+        },
+        "untilStep" => h.new_list(.Int, [GoValue.Int(i) for i in until_step(int_at(a, 0), int_at(a, 1), int_at(a, 2))]),
+        "add1" => GoValue.Int64(as_int(a[0]).wrapping_add(1)),
+        "add" => {
+            let sum: i64 = 0
+            for v in a { sum = sum.wrapping_add(as_int(v)) }
+            GoValue.Int64(sum)
+        },
+        "sub" => GoValue.Int64(as_int(a[0]).wrapping_sub(as_int(a[1]))),
+        "mul" => {
+            let product = as_int(a[0])
+            for i in 1..a.len() { product = product.wrapping_mul(as_int(a[i])) }
+            GoValue.Int64(product)
+        },
+        "div" | "mod" => {
+            let (x, y) = (as_int(a[0]), as_int(a[1]))
+            if y == 0 { fail wrong("runtime error: integer divide by zero") }
+            GoValue.Int64(if y == -1 { if name == "div" { (0i64).wrapping_sub(x) } else { 0 } } else if name == "div" { x / y } else { x % y })
+        },
+        "biggest" | "max" | "min" => {
+            let best = as_int(a[0])
+            for v in a {
+                let n = as_int(v)
+                if (name == "min" && n < best) || (name != "min" && n > best) { best = n }
+            }
+            GoValue.Int64(best)
+        },
+        "maxf" | "minf" => {
+            let best = as_float(a[0])
+            for v in a {
+                let n = as_float(v)
+                if n.is_nan() || (name == "minf" && n < best) || (name == "maxf" && n > best) { best = n }
+            }
+            GoValue.F64(best)
+        },
+        "ceil" => GoValue.F64(go_ceil(as_float(a[0]))),
+        "floor" => GoValue.F64(go_floor(as_float(a[0]))),
+        "round" => {
+            let edge: f64 = if a.len() > 2 && a[2] is .F64(f) { f } else { 0.5 }
+            let power: f64 = 1.0
+            let places = int_at(a, 1)
+            for _ in 0..std.num.min(places.unsigned_abs(), 400) { power = if places < 0 { power / 10.0 } else { power * 10.0 } }
+            let digit = power * as_float(a[0])
+            let whole = if digit < 0.0 { go_ceil(digit) } else { go_floor(digit) }
+            GoValue.F64((if digit - whole >= edge { go_ceil(digit) } else { go_floor(digit) }) / power)
+        },
+        "default" => GoValue.Boxed(if a.len() < 2 || is_empty_value(h, a[1]) { a[0].clone() } else { a[1].clone() }),
+        "empty" => GoValue.Bool(is_empty_value(h, a[0])),
+        "coalesce" => {
+            for v in a { if !is_empty_value(h, v) { return GoValue.Boxed(v.clone()) } }
+            GoValue.Boxed(GoValue.None)
+        },
+        "all" => {
+            for v in a { if is_empty_value(h, v) { return GoValue.Bool(false) } }
+            GoValue.Bool(true)
+        },
+        "any" => {
+            for v in a { if !is_empty_value(h, v) { return GoValue.Bool(true) } }
+            GoValue.Bool(false)
+        },
+        "ternary" => GoValue.Boxed(if a[2] is .Bool(on) && on { a[0].clone() } else { a[1].clone() }),
+        "typeOf" => text_value(a[0].type_name()),
+        "kindOf" => text_value(a[0].kind_name()),
+        "typeIs" => GoValue.Bool(text_at(a, 0) == std.bytes.of_str(a[1].type_name())),
+        "typeIsLike" => {
+            let kind = a[1].type_name()
+            let wanted = std.text.from_utf8_lossy(text_at(a, 0))
+            GoValue.Bool(wanted == kind || "*$wanted" == kind)
+        },
+        "kindIs" => GoValue.Bool(text_at(a, 0) == std.bytes.of_str(a[1].kind_name())),
+        "deepEqual" => GoValue.Bool(deep_equal(h, a[0], a[1])),
+        "toJson" | "mustToJson" | "toRawJson" | "mustToRawJson" | "toPrettyJson" | "mustToPrettyJson" => {
+            let raw = name == "toRawJson" || name == "mustToRawJson"
+            let j = GoJson { out: [], html: !raw, pretty: name == "toPrettyJson" || name == "mustToPrettyJson", depth: 0 }
+            if j.write(h, a[0]) is .Some(problem) {
+                if name == "toJson" || name == "toPrettyJson" { return text_value("") }
+                fail wrong(problem)
+            }
+            GoValue.Str(j.out)
+        },
+        "base" | "osBase" => GoValue.Str(go_base(text_at(a, 0))),
+        "dir" | "osDir" => {
+            let s = text_at(a, 0)
+            let end = s.len()
+            while end > 0 && s[end - 1] != '/' { end -= 1 }
+            GoValue.Str(go_clean(s[0..end]))
+        },
+        "clean" | "osClean" => GoValue.Str(go_clean(text_at(a, 0))),
+        "ext" | "osExt" => {
+            let s = text_at(a, 0)
+            let i = s.len()
+            while i > 0 && s[i - 1] != '/' {
+                i -= 1
+                if s[i] == '.' { return GoValue.Str(s[i..s.len()].to_vec()) }
+            }
+            text_value("")
+        },
+        "isAbs" | "osIsAbs" => {
+            let s = text_at(a, 0)
+            GoValue.Bool(!s.is_empty() && s[0] == '/')
+        },
+        "b64enc" => text_value(std.enc.base64_str(text_at(a, 0), .Standard)),
+        "tuple" | "list" => h.new_list(.Any, a.clone()),
+        "dict" => {
+            let entries: Vec<(Vec<u8>, GoValue)> = []
+            let id = h.dicts.len()
+            h.dicts.push(entries)
+            for i in 0..(a.len() + 1) / 2 {
+                let key = go_show(h, a[2 * i])
+                h.put(id, key, if 2 * i + 1 < a.len() { a[2 * i + 1].clone() } else { text_value("") })
+            }
+            GoValue.Dict(id)
+        },
+        "get" => GoValue.Boxed(h.entry(dict_at(a, 0), text_at(a, 1)) ?? text_value("")),
+        "set" => {
+            if dict_at(a, 0) == NO_ID { fail wrong("assignment to entry in nil map") }
+            h.put(dict_at(a, 0), text_at(a, 1), a[2].clone())
+            a[0].clone()
+        },
+        "unset" => {
+            let id = dict_at(a, 0)
+            if id != NO_ID {
+                let key = text_at(a, 1)
+                let left = [e.clone() for e in h.dicts[id] if e.0 != key]
+                h.dicts[id] = left
+            }
+            a[0].clone()
+        },
+        "hasKey" => GoValue.Bool(h.entry(dict_at(a, 0), text_at(a, 1)).is_some()),
+        "pluck" => {
+            let found: Vec<GoValue> = []
+            for i in 1..a.len() { if h.entry(dict_at(a, i), text_at(a, 0)) is .Some(v) { found.push(v) } }
+            h.new_list(.Any, found)
+        },
+        "keys" => {
+            let all: Vec<Vec<u8>> = []
+            for i in 0..a.len() { for k in h.keys(dict_at(a, i)) { all.push(k.clone()) } }
+            texts_value(mut h, all)
+        },
+        "values" => {
+            let id = dict_at(a, 0)
+            let all = [h.entry(id, k) ?? GoValue.None for k in h.keys(id)]
+            h.new_list(.Any, all)
+        },
+        "pick" | "omit" => {
+            let id = dict_at(a, 0)
+            let names = [text_at(a, i) for i in 1..a.len()]
+            let kept: Vec<(Vec<u8>, GoValue)> = []
+            for k in h.keys(id) { if names.contains(k) == (name == "pick") { kept.push((k.clone(), h.entry(id, k) ?? GoValue.None)) } }
+            h.new_dict(kept)
+        },
+        "dig" => {
+            if a.len() < 3 { fail wrong("dig needs at least three arguments") }
+            let last = a[a.len() - 1].clone()
+            let .Dict(id) = last else { fail wrong("interface conversion: interface {} is ${shown_nil(last)}, not map[string]interface {}") }
+            for i in 0..a.len() - 2 { if !(a[i] is .Str(_)) { fail wrong("interface conversion: interface {} is ${shown_nil(a[i])}, not string") } }
+            for i in 0..a.len() - 2 {
+                let .Some(v) = h.entry(id, text_at(a, i)) else { return GoValue.Boxed(a[a.len() - 2].clone()) }
+                if i + 3 == a.len() { return GoValue.Boxed(v) }
+                let .Dict(next) = v else { fail wrong("interface conversion: interface {} is ${shown_nil(v)}, not map[string]interface {}") }
+                id = next
+            }
+            GoValue.None
+        },
+        "fail" => fail wrong(std.text.from_utf8_lossy(text_at(a, 0))),
+        _ => list_function(mut h, name, a)?,
+    }
+}
+
+priv fn shown_nil(v: GoValue) -> str { if v is .None { "nil" } else { v.type_name() } }
+
+fn GoHeap.put(mut h: GoHeap, id: u64, key: [u8], move v: GoValue) {
+    for i in 0..h.dicts[id].len() {
+        if h.dicts[id][i].0 == key {
+            h.dicts[id][i].1 = v
+            return
+        }
+    }
+    h.dicts[id].push((key.to_vec(), v))
+}
+
+priv fn list_items(h: GoHeap, v: GoValue) -> Vec<GoValue> { if v is .List { id, from, to, .. } { h.items(id, from, to) } else { [] } }
+
+/// The functions that take a list. The ones that start with `must` do the same.
+priv fn list_function(mut h: GoHeap, name: str, a: Vec<GoValue>) -> GoValue fails { BadTemplate } {
+    let short = if name.starts_with("must") { "${std.text.lower(name[4..5])}${name[5..]}" } else { name.clone() }
+    if short == "push" { short = "append" }
+    if short == "concat" {
+        let all: Vec<GoValue> = []
+        for v in a {
+            if v is .None { fail wrong(NIL_PANIC.clone()) }
+            if !(v is .List { .. }) { fail wrong("Cannot concat type ${v.kind_name()} as list") }
+            for one in list_items(h, v) { all.push(one.clone()) }
+        }
+        return if all.is_empty() { GoValue.Boxed(GoValue.List { kind: .Any, id: NO_ID, from: 0, to: 0 }) } else { GoValue.Boxed(h.new_list(.Any, all)) }
+    }
+    let at: u64 = match short { "chunk" | "has" => 1, "append" | "prepend" | "first" | "last" | "rest" | "initial" | "reverse" | "compact" | "uniq" | "without" | "slice" => 0, _ => fail wrong("$name isn't supported yet") }
+    let list = a[at].clone()
+    if list is .None {
+        if short == "has" { return GoValue.Bool(false) }
+        fail wrong(NIL_PANIC.clone())
+    }
+    let .List { kind, id, from, to } = list else {
+        let type_kind = list.kind_name()
+        fail wrong(match short {
+            "append" => "Cannot push on type $type_kind",
+            "prepend" => "Cannot prepend on type $type_kind",
+            "chunk" => "Cannot chunk type $type_kind",
+            "slice" => "list should be type of slice or array but $type_kind",
+            "compact" => "Cannot compact on type $type_kind",
+            _ => "Cannot find $short on type $type_kind",
+        })
+    }
+    let items = h.items(id, from, to)
+    let none = GoValue.List { kind: .Any, id: NO_ID, from: 0, to: 0 }
+    let n = items.len()
+    match short {
+        "append" => {
+            items.push(a[1].clone())
+            h.new_list(.Any, items)
+        },
+        "prepend" => {
+            let all: Vec<GoValue> = [a[1].clone()]
+            for v in items { all.push(v.clone()) }
+            h.new_list(.Any, all)
+        },
+        "first" => GoValue.Boxed(if n == 0 { GoValue.None } else { items[0].clone() }),
+        "last" => GoValue.Boxed(if n == 0 { GoValue.None } else { items[n - 1].clone() }),
+        "rest" => if n == 0 { none } else { h.new_list(.Any, [items[i].clone() for i in 1..n]) },
+        "initial" => if n == 0 { none } else { h.new_list(.Any, [items[i].clone() for i in 0..n - 1]) },
+        "reverse" => h.new_list(.Any, [items[n - 1 - i].clone() for i in 0..n]),
+        "compact" => {
+            let kept = [v.clone() for v in items if !is_empty_value(h, v)]
+            h.new_list(.Any, kept)
+        },
+        "uniq" => {
+            let kept: Vec<GoValue> = []
+            for v in items { if !in_list(h, kept, v) { kept.push(v.clone()) } }
+            h.new_list(.Any, kept)
+        },
+        "without" => {
+            let gone = [a[i].clone() for i in 1..a.len()]
+            let kept = [v.clone() for v in items if !in_list(h, gone, v)]
+            h.new_list(.Any, kept)
+        },
+        "has" => GoValue.Bool(in_list(h, items, a[0])),
+        "slice" => {
+            if n == 0 { return GoValue.Boxed(GoValue.None) }
+            let start = if a.len() > 1 { as_int(a[1]) } else { 0 }
+            let end = if a.len() > 2 { as_int(a[2]) } else { n.to_i64() }
+            if start < 0 || end < start || end > n.to_i64() { fail wrong("reflect.Value.Slice: slice index out of bounds") }
+            GoValue.Boxed(GoValue.List { kind, id, from: from + start.to_u64(), to: from + end.to_u64() })
+        },
+        _ => {
+            let size = int_at(a, 0)
+            if size <= 0 { fail wrong("chunk isn't supported with this size") }
+            let groups: Vec<GoValue> = []
+            let i: u64 = 0
+            while i < n {
+                let end = std.num.min(i + size.to_u64(), n)
+                groups.push(h.new_list(.Any, [items[k].clone() for k in i..end]))
+                i = end
+            }
+            h.new_list(.Group, groups)
+        },
+    }
+}
+
+priv fn in_list(h: GoHeap, list: Vec<GoValue>, v: GoValue) -> bool {
+    for one in list { if deep_equal(h, one, v) { return true } }
+    false
+}
+
+/// Go's `reflect.DeepEqual`.
+priv fn deep_equal(h: GoHeap, a: GoValue, b: GoValue) -> bool {
+    if a is .None || b is .None { return a is .None && b is .None }
+    if a.type_name() != b.type_name() { return false }
+    match a {
+        .List { id, .. } => {
+            let (x, y) = (list_items(h, a), list_items(h, b))
+            if x.len() != y.len() || (id == NO_ID) != (b is .List { id: other, .. } && other == NO_ID) { return false }
+            for i in 0..x.len() { if !deep_equal(h, x[i], y[i]) { return false } }
+            true
+        },
+        .Dict(id) => {
+            let .Dict(other) = b else { return false }
+            if (id == NO_ID) != (other == NO_ID) { return false }
+            let keys = h.keys(id)
+            if keys != h.keys(other) { return false }
+            for k in keys { if !deep_equal(h, h.entry(id, k) ?? GoValue.None, h.entry(other, k) ?? GoValue.None) { return false } }
+            true
+        },
+        .Finding(row) => {
+            let .Finding(other) = b else { return false }
+            for i in 0..h.rows[row].len() { if !deep_equal(h, h.rows[row][i], h.rows[other][i]) { return false } }
+            true
+        },
+        .Words(_) => go_show(h, a) == go_show(h, b),
+        .NoFragment => true,
+        _ => same_basic(a, b),
+    }
+}
+
+priv fn same_basic(a: GoValue, b: GoValue) -> bool {
+    match a {
+        .Bool(x) => b is .Bool(y) && x == y,
+        .Int(x) => b is .Int(y) && x == y,
+        .Int64(x) => b is .Int64(y) && x == y,
+        .Byte(x) => b is .Byte(y) && x == y,
+        .F32(x) => b is .F32(y) && x == y,
+        .F64(x) => b is .F64(y) && x == y,
+        .Complex { re, im } => b is .Complex { re: r2, im: i2 } && re == r2 && im == i2,
+        .Str(x) => b is .Str(y) && x == y,
+        _ => false,
+    }
+}
+
+/// What Sprig calls empty.
+priv fn is_empty_value(h: GoHeap, v: GoValue) -> bool { !go_true(h, v) }
+
+/// A whole number out of anything, like `cast.ToInt64`.
+priv fn as_int(v: GoValue) -> i64 {
+    match v {
+        .Int(n) | .Int64(n) => n,
+        .Byte(b) => b.to_i64(),
+        .Bool(on) => if on { 1 } else { 0 },
+        .F32(f) => float_to_int(f.to_f64()),
+        .F64(f) => float_to_int(f),
+        .Str(text) => {
+            let end = text.len()
+            let i = text.len()
+            let zero = false
+            while i > 0 {
+                if text[i - 1] == '.' {
+                    if zero {
+                        end = i - 1
+                        break
+                    }
+                } else if text[i - 1] == '0' { zero = true } else { break }
+                i -= 1
+            }
+            let n = parse_int(std.text.from_utf8_lossy(text[0..end]))
+            if n.flaw == .None { n.value } else { 0 }
+        },
+        .Boxed(inner) => as_int(inner),
+        _ => 0,
+    }
+}
+
+priv fn float_to_int(f: f64) -> i64 {
+    if f.is_nan() { 0 } else if f >= 9223372036854775808.0 { std.i64.MAX } else if f <= -9223372036854775808.0 { std.i64.MIN } else { f.to_i64() }
+}
+
+priv fn as_float(v: GoValue) -> f64 {
+    match v {
+        .Int(n) | .Int64(n) => n.to_f64(),
+        .Byte(b) => b.to_f64(),
+        .Bool(on) => if on { 1.0 } else { 0.0 },
+        .F32(f) => f.to_f64(),
+        .F64(f) => f,
+        .Str(text) => go_parse_float(text) ?? 0.0,
+        .Boxed(inner) => as_float(inner),
+        _ => 0.0,
+    }
+}
+
+priv fn go_floor(f: f64) -> f64 {
+    if f.is_nan() || f.abs() >= 4503599627370496.0 { return f }
+    let whole = f.to_i64().to_f64()
+    if whole > f { whole - 1.0 } else if whole == 0.0 && f.to_bits() >> 63 == 1 { -0.0 } else { whole }
+}
+
+priv fn go_ceil(f: f64) -> f64 { 0.0 - go_floor(0.0 - f) }
+
+priv fn until_step(start: i64, stop: i64, step: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if (stop < start && step >= 0) || (stop >= start && step <= 0) { return out }
+    let i = start
+    while if stop < start { i > stop } else { i < stop } {
+        out.push(i)
+        i += step
+    }
+    out
+}
+
+/// Go's `strconv.Atoi`. A number that is too big becomes the biggest one.
+priv fn go_atoi(text: [u8]) -> i64 {
+    let signed = !text.is_empty() && (text[0] == '-' || text[0] == '+')
+    let negative = signed && text[0] == '-'
+    let from: u64 = if signed { 1 } else { 0 }
+    if from == text.len() { return 0 }
+    let n: u64 = 0
+    let over = false
+    for i in from..text.len() {
+        if text[i] < '0' || text[i] > '9' { return 0 }
+        if n > 922337203685477580 { over = true }
+        if !over { n = n * 10 + (text[i] - '0').to_u64() }
+    }
+    if negative { if over || n >= 1u64 << 63 { std.i64.MIN } else { 0 - n.to_i64() } } else if over || n >= 1u64 << 63 { std.i64.MAX } else { n.to_i64() }
+}
+
+priv fn parse_base(text: [u8], base: u64) -> Option<i64> {
+    let signed = !text.is_empty() && (text[0] == '-' || text[0] == '+')
+    let from: u64 = if signed { 1 } else { 0 }
+    if from == text.len() { return .None }
+    let n: u64 = 0
+    for i in from..text.len() {
+        if text[i] < '0' || (text[i] - '0').to_u64() >= base || n >= 1u64 << 59 { return .None }
+        n = n * base + (text[i] - '0').to_u64()
+    }
+    .Some(if signed && text[0] == '-' { 0 - n.to_i64() } else { n.to_i64() })
+}
+
+/// Any value as a list of texts.
+priv fn as_texts(mut h: GoHeap, v: GoValue) -> GoValue {
+    match v {
+        .None => h.new_list(.Text, []),
+        .List { kind, .. } => {
+            if kind == .Text { return v.clone() }
+            let texts = [go_show(h, one) for one in list_items(h, v) if !(one is .None)]
+            texts_value(mut h, texts)
+        },
+        _ => {
+            let one = go_show(h, v)
+            texts_value(mut h, [one])
+        },
+    }
+}
+
+fn join_bytes(parts: Vec<Vec<u8>>, between: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..parts.len() {
+        if i > 0 { out.push_bytes(between) }
+        out.push_bytes(parts[i])
+    }
+    out
+}
+
+/// Go's `strings.SplitN`.
+priv fn go_split(text: [u8], between: [u8], most: i64) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    if most == 0 { return out }
+    let at: u64 = 0
+    while most < 0 || out.len().to_i64() < most - 1 {
+        if between.is_empty() {
+            if at >= text.len() { return out }
+            let len = std.num.max(goregexp.valid_len(text, at), 1)
+            if at + len == text.len() { break }
+            out.push(text[at..at + len].to_vec())
+            at += len
+        } else {
+            let .Some(skip) = index_of(text[at..text.len()], between) else { break }
+            out.push(text[at..at + skip].to_vec())
+            at += skip + between.len()
+        }
+    }
+    if between.is_empty() && at == text.len() { return out }
+    out.push(text[at..text.len()].to_vec())
+    out
+}
+
+priv fn index_value(h: GoHeap, given: Vec<GoValue>) -> GoValue fails { BadTemplate } {
+    let item = given[0].unboxed()
+    if item is .None { fail wrong("index of untyped nil") }
+    for i in 1..given.len() {
+        let index = given[i].unboxed()
+        item = item.unboxed()
+        match item {
+            .None | .NoFragment => fail wrong("index of nil pointer"),
+            .List { kind, id, from, to } => {
+                let at = index_number(index, to - from)?
+                if at == to - from { fail wrong("reflect: slice index out of range") }
+                let v = h.lists[id][from + at].clone()
+                item = if kind == .Any { GoValue.Boxed(v) } else { v }
+            },
+            .Str(text) => {
+                let at = index_number(index, text.len())?
+                if at == text.len() { fail wrong("reflect: string index out of range") }
+                item = GoValue.Byte(text[at])
+            },
+            .Dict(_) | .Words(_) => {
+                if index is .None { fail wrong("value is nil; should be of type string") }
+                let .Str(key) = index else { fail wrong("value has type ${index.type_name()}; should be string") }
+                item = match item {
+                    .Dict(id) => GoValue.Boxed(h.entry(id, key) ?? GoValue.None),
+                    .Words(words) => {
+                        let found: Vec<u8> = []
+                        for (k, v) in words { if k == key { found = v.clone() } }
+                        GoValue.Str(found)
+                    },
+                    _ => GoValue.None,
+                }
+            },
+            _ => fail wrong("can't index item of type ${item.type_name()}"),
+        }
+    }
+    item
+}
+
+priv fn index_number(v: GoValue, most: u64) -> u64 fails { BadTemplate } {
+    let n: i64 = match v {
+        .Int(n) | .Int64(n) => n,
+        .Byte(b) => b.to_i64(),
+        .None => fail wrong("cannot index slice/array with nil"),
+        _ => fail wrong("cannot index slice/array with type ${v.type_name()}"),
+    }
+    if n < 0 || n > most.to_i64() { fail wrong("index out of range: $n") }
+    n.to_u64()
+}
+
+priv fn length_value(h: GoHeap, v: GoValue) -> GoValue fails { BadTemplate } {
+    if v is .None { fail wrong("reflect: call of reflect.Value.Type on zero Value") }
+    let inner = v.unboxed()
+    GoValue.Int(match inner {
+        .Str(text) => text.len(),
+        .List { from, to, .. } => to - from,
+        .Dict(id) => if id == NO_ID { 0 } else { h.dicts[id].len() },
+        .Words(words) => words.len(),
+        .None | .NoFragment => fail wrong("len of nil pointer"),
+        _ => fail wrong("len of type ${inner.type_name()}"),
+    }.to_i64())
+}
+
+@derive(Copy, Eq)
+priv enum BasicKind { Other, Bool, Complex, Int, Uint, Float, Text }
+
+priv fn GoValue.basic(v: GoValue) -> BasicKind {
+    match v { .Bool(_) => .Bool, .Complex { .. } => .Complex, .Int(_) | .Int64(_) => .Int, .Byte(_) => .Uint, .F32(_) | .F64(_) => .Float, .Str(_) => .Text, _ => .Other }
+}
+
+priv fn compared(h: GoHeap, name: str, given: Vec<GoValue>) -> bool fails { BadTemplate } {
+    let a = given[0].unboxed()
+    if name == "eq" || name == "ne" {
+        if given.len() == 1 { fail wrong("missing argument for comparison") }
+        for i in 1..given.len() { if values_equal(h, a, given[i].unboxed())? { return name == "eq" } }
+        return name != "eq"
+    }
+    let b = given[1].unboxed()
+    let (x, y) = (a.basic(), b.basic())
+    if x == .Other || y == .Other { fail wrong("invalid type for comparison") }
+    let numbers = (x == .Int || x == .Uint) && (y == .Int || y == .Uint)
+    if x != y && !numbers { fail wrong("incompatible types for comparison") }
+    if x == .Bool || x == .Complex { fail wrong("invalid type for comparison") }
+    let (less, same) = if numbers { (as_int(a) < as_int(b), as_int(a) == as_int(b)) } else if x == .Float { (as_float(a) < as_float(b), as_float(a) == as_float(b)) } else {
+        let (s, t) = (go_show(h, a), go_show(h, b))
+        (s < t, s == t)
+    }
+    match name { "lt" => less, "le" => less || same, "gt" => !less && !same, _ => !less }
+}
+
+priv fn values_equal(h: GoHeap, a: GoValue, b: GoValue) -> bool fails { BadTemplate } {
+    let (x, y) = (a.basic(), b.basic())
+    if x != y {
+        if (x == .Int && y == .Uint) || (x == .Uint && y == .Int) { return as_int(a) == as_int(b) }
+        if a is .None || b is .None { return false }
+        fail wrong("incompatible types for comparison")
+    }
+    if x == .Int { return as_int(a) == as_int(b) }
+    if x == .Float { return as_float(a) == as_float(b) }
+    if x != .Other { return same_basic(a, b) }
+    let (k, m) = (a.kind_name(), b.kind_name())
+    if k != m && !(a is .None) && !(b is .None) {
+        fail wrong("non-comparable types ${shown_reflect(h, a)}: ${a.type_name()}, ${b.type_name()}: ${std.text.from_utf8_lossy(go_show(h, b))}")
+    }
+    let (nil_a, nil_b) = (is_nil_value(a), is_nil_value(b))
+    if nil_a || nil_b { return nil_a == nil_b }
+    if !(b is .NoFragment) { fail wrong("non-comparable type ${shown_reflect(h, b)}: ${b.type_name()}") }
+    true
+}
+
+priv fn is_nil_value(v: GoValue) -> bool {
+    match v { .None | .NoFragment => true, .List { id, .. } => id == NO_ID, .Dict(id) => id == NO_ID, _ => false }
+}
+
+priv fn shown_reflect(h: GoHeap, v: GoValue) -> str { std.text.from_utf8_lossy(go_show(h, v)) }
+
+priv fn joined_args(h: GoHeap, a: Vec<GoValue>) -> Vec<u8> { if a.len() == 1 && a[0] is .Str(t) { t.clone() } else { go_sprint(h, [if v is .None { text_value("<no value>") } else { v.clone() } for v in a]) } }
+
+priv fn html_escape(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in text {
+        match b {
+            0 => push_rune(mut out, 0xfffd),
+            '"' => out.push_bytes(b"&#34;"),
+            '\'' => out.push_bytes(b"&#39;"),
+            '&' => out.push_bytes(b"&amp;"),
+            '<' => out.push_bytes(b"&lt;"),
+            '>' => out.push_bytes(b"&gt;"),
+            _ => out.push(b),
+        }
+    }
+    out
+}
+
+priv fn js_escape(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let upper = std.bytes.of_str("0123456789ABCDEF")
+    while at < text.len() {
+        let b = text[at]
+        if b >= 128 {
+            let len = goregexp.valid_len(text, at)
+            let c: u32 = if len == 0 { 0xfffd } else { rune_at(text, at, len) }
+            if printable(c) { out.push_bytes(text[at..at + std.num.max(len, 1)]) } else {
+                out.push_bytes(b"\\u")
+                let started = false
+                for i in 0..6u32 {
+                    let d = (c >> (20 - 4 * i)) & 15
+                    if d != 0 || i >= 2 { started = true }
+                    if started { out.push(upper[d.to_u64()]) }
+                }
+            }
+            at += std.num.max(len, 1)
+            continue
+        }
+        match b {
+            '\\' => out.push_bytes(b"\\\\"),
+            '\'' => out.push_bytes(b"\\'"),
+            '"' => out.push_bytes(b"\\\""),
+            '<' | '>' | '&' | '=' => {
+                out.push_bytes(b"\\u00")
+                out.push(upper[(b >> 4).to_u64()])
+                out.push(upper[(b & 15).to_u64()])
+            },
+            _ => if b < 32 {
+                out.push_bytes(b"\\u00")
+                out.push(upper[(b >> 4).to_u64()])
+                out.push(upper[(b & 15).to_u64()])
+            } else { out.push(b) },
+        }
+        at += 1
+    }
+    out
+}
+
+priv fn query_escape(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let upper = std.bytes.of_str("0123456789ABCDEF")
+    for b in text {
+        if is_word(b) || b == '-' || b == '_' || b == '.' || b == '~' { out.push(b) } else if b == ' ' { out.push('+') } else {
+            out.push('%')
+            out.push(upper[(b >> 4).to_u64()])
+            out.push(upper[(b & 15).to_u64()])
+        }
+    }
+    out
+}
+
+priv fn abbreviate(text: [u8], offset: i64, most: i64) -> Vec<u8> {
+    let n = text.len().to_i64()
+    if n == 0 || most < 4 || n <= most { return text.to_vec() }
+    let from = std.num.min(offset, n)
+    if n - from < most - 3 { from = n - (most - 3) }
+    let out: Vec<u8> = []
+    if from <= 4 {
+        out.push_bytes(text[0..(most - 3).to_u64()])
+        out.push_bytes(b"...")
+        return out
+    }
+    if most < 7 { return [] }
+    out.push_bytes(b"...")
+    if from + most - 3 < n {
+        // The original drops everything when what is left is too narrow.
+        if most - 3 >= 4 { out.push_bytes(abbreviate(text[from.to_u64()..text.len()], 0, most - 3)) }
+    } else { out.push_bytes(text[(n - (most - 3)).to_u64()..text.len()]) }
+    out
+}
+
+priv fn go_substr(text: [u8], start: i64, end: i64) -> Vec<u8> fails { BadTemplate } {
+    let n = text.len().to_i64()
+    if start < 0 {
+        if end < 0 { fail wrong("runtime error: slice bounds out of range [:$end]") }
+        if end > n { fail wrong("runtime error: slice bounds out of range [:$end] with length $n") }
+        return text[0..end.to_u64()].to_vec()
+    }
+    if end < 0 || end > n {
+        if start > n { fail wrong("runtime error: slice bounds out of range [$start:$n]") }
+        return text[start.to_u64()..text.len()].to_vec()
+    }
+    if start > end { fail wrong("runtime error: slice bounds out of range [$start:$end]") }
+    text[start.to_u64()..end.to_u64()].to_vec()
+}
+
+/// The characters of `text`. Bytes that aren't valid become U+FFFD.
+priv fn runes(text: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let len = goregexp.valid_len(text, at)
+        out.push(if len == 0 { 0xfffd } else { rune_at(text, at, len) })
+        at += std.num.max(len, 1)
+    }
+    out
+}
+
+priv fn from_runes(list: Vec<u32>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in list { push_rune(mut out, c) }
+    out
+}
+
+priv fn upper_rune(c: u32) -> u32 {
+    if c >= 0x110000 || (c >= 0xd800 && c < 0xe000) { return c }
+    let up: u32 = std.text.upper_char(std.text.Char(c))
+    up
+}
+
+priv fn is_upper(c: u32) -> bool { if c < 128 { c >= 'A' && c <= 'Z' } else { in_group(c, "Lu") } }
+
+priv fn is_lower(c: u32) -> bool { if c < 128 { c >= 'a' && c <= 'z' } else { in_group(c, "Ll") } }
+
+priv fn upper_bytes(text: [u8]) -> Vec<u8> { from_runes([upper_rune(c) for c in runes(text)]) }
+
+priv fn title_case(text: [u8]) -> Vec<u8> {
+    let before: u32 = ' '
+    let out: Vec<u32> = []
+    for c in runes(text) {
+        let apart = if before < 128 { !is_word(before.to_u8()) && before != '_' } else { !in_word(before) && is_space(before) }
+        out.push(if apart { upper_rune(c) } else { c })
+        before = c
+    }
+    from_runes(out)
+}
+
+priv fn untitle(text: [u8]) -> Vec<u8> {
+    let next = true
+    let out: Vec<u32> = []
+    for c in runes(text) {
+        if is_space(c) {
+            next = true
+            out.push(c)
+        } else {
+            out.push(if next { lower_rune(c) } else { c })
+            next = false
+        }
+    }
+    from_runes(out)
+}
+
+priv fn swap_case(text: [u8]) -> Vec<u8> {
+    let gap = true
+    let out: Vec<u32> = []
+    for c in runes(text) {
+        if is_upper(c) || (c >= 128 && in_group(c, "Lt")) {
+            out.push(lower_rune(c))
+            gap = false
+        } else if is_lower(c) {
+            out.push(upper_rune(c))
+            gap = false
+        } else {
+            out.push(c)
+            gap = is_space(c)
+        }
+    }
+    from_runes(out)
+}
+
+priv fn trim_set(text: [u8], set: [u8]) -> Vec<u8> {
+    let gone = runes(set)
+    let (from, to): (u64, u64) = (0, text.len())
+    while from < to {
+        let len = goregexp.valid_len(text, from)
+        if !gone.contains(if len == 0 { 0xfffd } else { rune_at(text, from, len) }) { break }
+        from += std.num.max(len, 1)
+    }
+    while to > from {
+        let start = to - 1
+        while start > from && to - start < 4 && text[start] >= 0x80 && text[start] < 0xc0 { start -= 1 }
+        let whole = goregexp.valid_len(text, start) == to - start
+        if !whole { start = to - 1 }
+        if !gone.contains(if whole { rune_at(text, start, to - start) } else { 0xfffd }) { break }
+        to = start
+    }
+    text[from..to].to_vec()
+}
+
+priv fn wrap_text(text: [u8], most: i64, line: [u8], split_words: bool) -> Vec<u8> {
+    let width = std.num.max(most, 1).to_u64()
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let n = text.len()
+    while n - at > width {
+        if text[at] == ' ' {
+            at += 1
+            continue
+        }
+        let space = at + width + 1
+        while space > at && text[space - 1] != ' ' { space -= 1 }
+        if space > at {
+            out.push_bytes(text[at..space - 1])
+            out.push_bytes(line)
+            at = space
+        } else if split_words {
+            out.push_bytes(text[at..at + width])
+            out.push_bytes(line)
+            at += width
+        } else {
+            let end = std.bytes.find_byte(text, at + width, n, ' ')
+            out.push_bytes(text[at..end])
+            if end == n {
+                at = n
+            } else {
+                out.push_bytes(line)
+                at = end + 1
+            }
+        }
+    }
+    out.push_bytes(text[at..n])
+    out
+}
+
+priv fn is_connector(c: u32) -> bool { c == '-' || c == '_' || is_space(c) }
+
+priv fn pascal_case(text: [u8]) -> Vec<u8> {
+    let list = runes(text)
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    let c: u32 = 0
+    let first_upper = false
+    while i < list.len() {
+        c = list[i]
+        i += 1
+        if !is_connector(c) {
+            first_upper = is_upper(c)
+            c = upper_rune(c)
+            break
+        }
+        out.push(c)
+    }
+    if i == list.len() {
+        // A text of connectors gets its last one twice.
+        if !list.is_empty() { out.push(c) }
+        return from_runes(out)
+    }
+    while i < list.len() {
+        let before = c
+        c = list[i]
+        i += 1
+        if is_connector(c) && is_connector(before) {
+            out.push(before)
+            continue
+        }
+        if is_connector(before) {
+            first_upper = is_upper(c)
+            c = upper_rune(c)
+        } else {
+            if first_upper { if is_upper(c) { c = lower_rune(c) } else { first_upper = false } }
+            out.push(before)
+        }
+    }
+    out.push(c)
+    from_runes(out)
+}
+
+@derive(Copy, Eq)
+priv enum CaseWord { Invalid, Number, Upper, Alphabet, Connector, Punct, Other }
+
+/// Letters, but not Chinese ones.
+priv fn is_alphabet(c: u32) -> bool {
+    if c < 128 { return is_upper(c) || is_lower(c) }
+    in_group(c, "L") && !(c >= 0x4e00 && c <= 0x9fcc) && !(c >= 0x3400 && c <= 0x4d85) && !(c >= 0x20000 && c <= 0x2b81d)
+}
+
+priv fn is_number(c: u32) -> bool { if c < 128 { c >= '0' && c <= '9' } else { in_group(c, "N") } }
+
+priv fn is_punct(c: u32) -> bool { in_group(c, "P") }
+
+/// The next word of `list` from `at`, and where it ends.
+priv fn next_case_word(list: Vec<u32>, at: u64) -> (CaseWord, u64) {
+    if at >= list.len() { return (.Invalid, at) }
+    let c = list[at]
+    let i = at + 1
+    let n = list.len()
+    if c == 0xfffd { return (.Invalid, i) }
+    if is_connector(c) {
+        while i < n && is_connector(list[i]) { i += 1 }
+        return (.Connector, i)
+    }
+    if is_punct(c) {
+        while i < n && is_punct(list[i]) { i += 1 }
+        return (.Punct, i)
+    }
+    if is_upper(c) {
+        if i == n { return (.Upper, i) }
+        if is_upper(list[i]) {
+            while i < n && is_upper(list[i]) { i += 1 }
+            if i < n && is_alphabet(list[i]) { i -= 1 }
+        } else if is_alphabet(list[i]) {
+            while i < n && is_alphabet(list[i]) && !is_upper(list[i]) { i += 1 }
+        }
+        return (.Upper, i)
+    }
+    if is_alphabet(c) {
+        while i < n && is_alphabet(list[i]) && !is_upper(list[i]) { i += 1 }
+        return (.Alphabet, i)
+    }
+    if is_number(c) {
+        while i < n && is_number(list[i]) { i += 1 }
+        return (.Number, i)
+    }
+    while i < n && !is_connector(list[i]) && !is_alphabet(list[i]) && !is_number(list[i]) && !is_punct(list[i]) { i += 1 }
+    (.Other, i)
+}
+
+priv struct CaseSplit { list: Vec<u32>, out: Vec<u32>, kind: CaseWord, from: u64, to: u64, mark: u32 }
+
+priv fn CaseSplit.step(mut c: CaseSplit) {
+    let (kind, to) = next_case_word(c.list, c.to)
+    c.kind = kind
+    c.from = c.to
+    c.to = to
+}
+
+priv fn CaseSplit.add(mut c: CaseSplit, kind: CaseWord, from: u64, to: u64) {
+    for i in from..to {
+        let r = c.list[i]
+        let changes = kind == .Upper || kind == .Connector
+        c.out.push(if changes && is_connector(r) { c.mark } else if changes && is_upper(r) { lower_rune(r) } else { r })
+    }
+}
+
+priv fn split_case(text: [u8], mark: u32) -> Vec<u8> {
+    if text.is_empty() { return [] }
+    let c = CaseSplit { list: runes(text), out: [], kind: .Invalid, from: 0, to: 0, mark }
+    c.step()
+    while c.to < c.list.len() {
+        if c.kind != .Connector { c.add(c.kind, c.from, c.to) }
+        let (before, from, to) = (c.kind, c.from, c.to)
+        c.step()
+        if before == .Number {
+            while c.kind == .Alphabet || c.kind == .Number {
+                c.add(c.kind, c.from, c.to)
+                c.step()
+            }
+            if c.kind != .Invalid && c.kind != .Punct && c.kind != .Connector { c.out.push(mark) }
+        } else if before == .Connector {
+            c.add(before, from, to)
+        } else if before != .Punct {
+            if c.kind != .Number {
+                if c.kind != .Connector && c.kind != .Punct { c.out.push(mark) }
+                continue
+            }
+            if c.to == c.list.len() { continue }
+            let (number_from, number_to) = (c.from, c.to)
+            c.step()
+            if c.kind != .Alphabet {
+                c.add(.Number, number_from, number_to)
+                if c.kind != .Connector && c.kind != .Punct { c.out.push(mark) }
+                continue
+            }
+            c.out.push(mark)
+            c.add(.Number, number_from, number_to)
+            while c.kind == .Alphabet || c.kind == .Number {
+                c.add(c.kind, c.from, c.to)
+                c.step()
+            }
+            if c.kind != .Invalid && c.kind != .Connector && c.kind != .Punct { c.out.push(mark) }
+        }
+    }
+    c.add(c.kind, c.from, c.to)
+    from_runes(c.out)
+}
+
+priv fn go_clean(path: [u8]) -> Vec<u8> {
+    if path.is_empty() { return b".".to_vec() }
+    let rooted = path[0] == '/'
+    let parts: Vec<Vec<u8>> = []
+    for part in go_split(path, b"/", -1) {
+        if part.is_empty() || part == b".".to_vec() { continue }
+        if part == b"..".to_vec() {
+            if !parts.is_empty() && parts[parts.len() - 1] != b"..".to_vec() {
+                parts.truncate(parts.len() - 1)
+                continue
+            }
+            if rooted { continue }
+        }
+        parts.push(part.clone())
+    }
+    let out: Vec<u8> = if rooted { b"/".to_vec() } else { [] }
+    out.push_bytes(join_bytes(parts, b"/"))
+    if out.is_empty() { b".".to_vec() } else { out }
+}
+
+priv fn go_base(path: [u8]) -> Vec<u8> {
+    if path.is_empty() { return b".".to_vec() }
+    let end = path.len()
+    while end > 0 && path[end - 1] == '/' { end -= 1 }
+    if end == 0 { return b"/".to_vec() }
+    let from = end
+    while from > 0 && path[from - 1] != '/' { from -= 1 }
+    path[from..end].to_vec()
+}
+
+/// Writes JSON like Go's `encoding/json`.
+priv struct GoJson { out: Vec<u8>, html: bool, pretty: bool, depth: u64 }
+
+priv fn GoJson.line(mut j: GoJson) {
+    if !j.pretty { return }
+    j.out.push('\n')
+    for _ in 0..j.depth { j.out.push_bytes(b"  ") }
+}
+
+/// Write `v`. Gives a message when JSON has nothing for it.
+priv fn GoJson.write(mut j: GoJson, h: GoHeap, v: GoValue) -> Option<str> {
+    match v {
+        .None | .NoFragment => j.out.push_bytes(b"null"),
+        .Bool(on) => j.out.push_bytes(std.bytes.of_str(if on { "true" } else { "false" })),
+        .Int(n) | .Int64(n) => j.out.push_bytes(std.bytes.of_str("$n")),
+        .Byte(b) => j.out.push_bytes(std.bytes.of_str("$b")),
+        .F32(f) => { return j.number(f.to_f64(), true) },
+        .F64(f) => { return j.number(f, false) },
+        .Complex { .. } => { return .Some("json: unsupported type: complex128") },
+        .Str(text) => j.text(text),
+        .Boxed(inner) => { return j.write(h, inner) },
+        .List { id, .. } => {
+            if id == NO_ID {
+                j.out.push_bytes(b"null")
+                return .None
+            }
+            let items = list_items(h, v)
+            j.out.push('[')
+            j.depth += 1
+            for i in 0..items.len() {
+                if i > 0 { j.out.push(',') }
+                j.line()
+                if j.write(h, items[i]) is .Some(problem) { return .Some(problem) }
+            }
+            j.depth -= 1
+            if !items.is_empty() { j.line() }
+            j.out.push(']')
+        },
+        .Dict(_) | .Words(_) | .Finding(_) => {
+            let entries: Vec<(Vec<u8>, GoValue)> = []
+            match v {
+                .Dict(id) => {
+                    if id == NO_ID {
+                        j.out.push_bytes(b"null")
+                        return .None
+                    }
+                    for k in h.keys(id) { entries.push((k.clone(), h.entry(id, k) ?? GoValue.None)) }
+                },
+                .Words(words) => {
+                    let sorted = words.clone()
+                    sorted.sort()
+                    for (k, x) in sorted { entries.push((k.clone(), GoValue.Str(x.clone()))) }
+                },
+                .Finding(row) => for i in 0..20u64 {
+                    let name = FINDING_FIELDS[i]
+                    let field = h.rows[row][i].clone()
+                    if name == "Line" || (name == "Link" && !go_true(h, field)) { continue }
+                    entries.push((std.bytes.of_str(name), field))
+                },
+                _ => {},
+            }
+            j.out.push('{')
+            j.depth += 1
+            for i in 0..entries.len() {
+                if i > 0 { j.out.push(',') }
+                j.line()
+                j.text(entries[i].0)
+                j.out.push(':')
+                if j.pretty { j.out.push(' ') }
+                if j.write(h, entries[i].1) is .Some(problem) { return .Some(problem) }
+            }
+            j.depth -= 1
+            if !entries.is_empty() { j.line() }
+            j.out.push('}')
+        },
+    }
+    .None
+}
+
+priv fn GoJson.number(mut j: GoJson, f: f64, small: bool) -> Option<str> {
+    if f.is_nan() || f.is_infinite() { return .Some("json: unsupported value: ${std.text.from_utf8_lossy(format_float(f, 'g', .None, false))}") }
+    let size = f.abs()
+    // The smaller type compares after rounding its limits.
+    let tiny = if small { size.to_f32() < 0.000001f32 } else { size < 0.000001 }
+    let huge = if small { size.to_f32() >= 1000000000000000000000.0f32 } else { size >= 1000000000000000000000.0 }
+    if size == 0.0 || !(tiny || huge) {
+        j.out.push_bytes(format_float(f, 'f', .None, small))
+        return .None
+    }
+    let text = format_float(f, 'e', .None, small)
+    let n = text.len()
+    if n >= 4 && text[n - 4] == 'e' && text[n - 3] == '-' && text[n - 2] == '0' {
+        text[n - 2] = text[n - 1]
+        text.truncate(n - 1)
+    }
+    j.out.push_bytes(text)
+    .None
+}
+
+priv fn GoJson.text(mut j: GoJson, text: [u8]) {
+    let hex = std.bytes.of_str("0123456789abcdef")
+    j.out.push('"')
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text[at]
+        let len = goregexp.valid_len(text, at)
+        if len == 0 {
+            j.out.push_bytes(b"\\ufffd")
+            at += 1
+            continue
+        }
+        if len > 1 {
+            let c = rune_at(text, at, len)
+            if c == 0x2028 { j.out.push_bytes(b"\\u2028") } else if c == 0x2029 { j.out.push_bytes(b"\\u2029") } else { j.out.push_bytes(text[at..at + len]) }
+            at += len
+            continue
+        }
+        at += 1
+        match b {
+            '"' => j.out.push_bytes(b"\\\""),
+            '\\' => j.out.push_bytes(b"\\\\"),
+            8 => j.out.push_bytes(b"\\b"),
+            12 => j.out.push_bytes(b"\\f"),
+            '\n' => j.out.push_bytes(b"\\n"),
+            '\r' => j.out.push_bytes(b"\\r"),
+            '\t' => j.out.push_bytes(b"\\t"),
+            _ => if b < 32 || (j.html && (b == '<' || b == '>' || b == '&')) {
+                j.out.push_bytes(b"\\u00")
+                j.out.push(hex[(b >> 4).to_u64()])
+                j.out.push(hex[(b & 15).to_u64()])
+            } else { j.out.push(b) },
+        }
+    }
+    j.out.push('"')
+}
