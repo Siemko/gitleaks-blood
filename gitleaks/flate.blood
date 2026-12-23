@@ -25,6 +25,8 @@ struct End {
     /// work on starts in the whole.
     holders: Vec<Filter> = []
     start: u64 = 0
+    /// The last bytes before the text.
+    before: Vec<u8> = []
     /// What such a read gets from `raw_from` in the whole on, which no filter turned back.
     raw: Vec<u8> = []
     raw_from: u64 = 0

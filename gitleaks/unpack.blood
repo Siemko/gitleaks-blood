@@ -35,7 +35,7 @@ fn Detector.unpack(d: Detector, mut s: Scanner, p: Packed, origin: Origin, mut s
         return true
     }
     let .Some(squeeze) = packing.squeeze else { return d.unpack_bundle(mut s, p, full, p.text, p.cuts, p.base, p.end, packing, origin, mut seen, mut out) }
-    let len = if p.text.len() > p.end.most { squeeze.last_read(s.flow, p) } else { p.text.len() }
+    let len = if p.text.len() > p.end.most { squeeze.last_read(s.flow, p) } else if !p.end.fault.is_empty() && p.end.sure < p.text.len() { squeeze.last_sure(s.flow, p) } else { p.text.len() }
     let stream = unsqueeze(squeeze, p.text[0..len], s.flow, p.cuts, p.base, p.end)
     if p.end.hold != .None { s.flow.go_to(p.base + p.text.len(), READ_AHEAD) }
     if packing.bundle is .Some(b) {
@@ -140,7 +140,44 @@ priv fn Detector.unpack_bundle(
                 }
             }
         },
-        _ => {},
+        .Rar => {
+            // Only plain files can be skipped in without reading.
+            let seeks = p.depth == 0 && packing.squeeze is .None && end.gulp == std.u64.MAX
+            let len = if text.len() > end.most { last_read(s.flow, cuts, base, text.len(), end, 0, READ_AHEAD) } else { text.len() }
+            let around = std.mem.replace(mut s.flow, Flow {})
+            let under: Vec<Flow> = []
+            if end.hold != .None { under.push(around.clone()) } else if !seeks { under.push(Flow { len: base + text.len(), cuts: cuts.to_vec(), gulp: end.gulp }) }
+            let a = Rar { text: text[0..len], flow: Flow { hold: .Buffer, len, base, under }, fault: end.fault.clone(), seeks, sure: end.sure }
+            if end.start >= base {
+                a.holders = [f for f in end.holders]
+                a.begin = end.start - base
+            }
+            let going = a.open()
+            while going {
+                let f = try { a.next()? } catch {
+                    _ => {
+                        going = false
+                        break
+                    },
+                } ?? break
+                if f.folder { continue }
+                let name = clean_path(f.name)
+                if d.is_skipped(mut s, p, full, name) { continue }
+                if f.version > 0 {
+                    let stream = a.unpack(f, packing_of(name) is .None)
+                    going = d.unpack(mut s, Packed { outer: outer.clone(), path: name, text: stream.text, cuts: stream.cuts, base: 0, end: stream.end.clone(), depth: p.depth + 1 }, origin, mut seen, mut out)
+                } else {
+                    let (from, to, end) = a.stored(f)
+                    s.flow = std.mem.replace(mut a.flow, Flow {})
+                    going = d.unpack(mut s, Packed { outer: outer.clone(), path: name, text: text[from..to], cuts: [], base: from, end, depth: p.depth + 1 }, origin, mut seen, mut out)
+                    a.flow = std.mem.replace(mut s.flow, Flow {})
+                }
+            }
+            a.take_flow()
+            s.flow = move around
+            if end.hold != .None { s.flow = a.flow.under.remove(0) ?? Flow {} }
+            return going
+        },
     }
     true
 }
@@ -169,19 +206,26 @@ priv fn unsqueeze(kind: Squeeze, input: [u8], flow: Flow, cuts: [u64], base: u64
     }
 }
 
+/// How much is read at once to unpack a file. Nothing for what reads just what it needs.
+priv fn Squeeze.step(kind: Squeeze) -> Option<u64> {
+    match kind {
+        .Zstd | .Lz4 | .Snappy | .MinLz => .None,
+        .Xz => .Some(XZ_INPUT),
+        .Brotli => .Some(BROTLI_INPUT),
+        _ => .Some(READ_AHEAD),
+    }
+}
+
 /// How much of a file can be read that breaks off, by whoever unpacks it.
 priv fn Squeeze.last_read(kind: Squeeze, flow: Flow, p: Packed) -> u64 {
-    let step = match kind {
-        // These read just what they need.
-        .Zstd => return p.end.most,
-        .Lz4 => return p.end.most,
-        .Snappy => return p.end.most,
-        .MinLz => return p.end.most,
-        .Xz => XZ_INPUT,
-        .Brotli => BROTLI_INPUT,
-        _ => READ_AHEAD,
-    }
+    let step = kind.step() ?? return p.end.most
     last_read(flow, p.cuts, p.base, p.text.len(), p.end, 0, step)
+}
+
+/// The same when only the read that runs into the fault gives less.
+priv fn Squeeze.last_sure(kind: Squeeze, flow: Flow, p: Packed) -> u64 {
+    let step = kind.step() ?? return p.text.len()
+    last_sure(flow, p.cuts, p.base, p.text, p.end, 0, step)
 }
 
 fn unzstd(input: [u8], fault: str) -> Stream {

@@ -159,6 +159,8 @@ fn unsnappy(input: [u8], fault: str, small: bool) -> Stream {
 
 priv fn read_chunks(input: [u8], fault: str, small: bool, mut s: Stream) -> str {
     let f = if small { Frame { name: "minlz", block: 8 << 20, chunk: (8 << 20) + 6, snappy: false, small } } else { Frame { name: "s2", block: 4 << 20, chunk: (4 << 20) + 12, snappy: false, small } }
+    // The end of the input in the wrong place counts as a mistake in it.
+    let fault = if fault == "unexpected EOF" { f.corrupt() } else { fault.clone() }
     let at: u64 = 0
     // A MinLZ stream has a chunk that tells it is over.
     let open = false

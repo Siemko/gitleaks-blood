@@ -12,12 +12,12 @@ FORMATS = ["json", "csv", "junit", "sarif"]
 
 class Case:
     """`setup` are shell commands that run before each program, in a fresh folder."""
-    def __init__(self, argv, files=None, env=None, stdin=b"", setup="", links=(), modes=(), only=None):
+    def __init__(self, argv, files=None, env=None, stdin=b"", setup="", links=(), modes=(), only=None, wait=60):
         self.argv, self.files, self.env, self.stdin = argv, files or {}, env or {}, stdin
-        self.setup, self.links, self.modes, self.only = setup, links, modes, only
+        self.setup, self.links, self.modes, self.only, self.wait = setup, links, modes, only, wait
 
     def __str__(self):
-        shown = {k: v for k, v in vars(self).items() if v and k != "argv"}
+        shown = {k: v for k, v in vars(self).items() if v and k not in ("argv", "wait")}
         return f"gitleaks {' '.join(repr(a) for a in self.argv)}  {str(shown)[:1500]}"
 
 GIT_ENV = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in
@@ -43,7 +43,7 @@ def run(binary, case, home):
     try:
         # From a pipe, the original reads whatever is there at the moment.
         with open(home + "/stdin", "wb") as f: f.write(case.stdin)
-        p = subprocess.run([home + "/bin/gitleaks"] + case.argv, env=env, cwd=home + "/w", stdin=open(home + "/stdin", "rb"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        p = subprocess.run([home + "/bin/gitleaks"] + case.argv, env=env, cwd=home + "/w", stdin=open(home + "/stdin", "rb"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=case.wait)
         out, err, code = p.stdout, p.stderr, p.returncode
     except subprocess.TimeoutExpired:
         out, err, code = b"", b"", "timeout"
@@ -96,6 +96,11 @@ def tidy_report(data):
 RUNS = 40
 OTHER_RUN = "matches another run of the original"
 
+# The original never ends with some RAR archives that are cut short, and crashes with others. Ours just has to end.
+GAVE_UP = "end here but not in the original"
+
+def gives_up(case, a, b): return case.wait < 60 and (a["code"] == "timeout" or b"panic: " in b"".join(a["stderr"])) and b["code"] in (0, 1)
+
 def varies(case): return sys.platform == "linux" and case.argv[0] == "git" and "--max-archive-depth" in case.argv
 
 def tells_time(args, case, home, a, b):
@@ -112,6 +117,7 @@ def check(job):
     try: a, b = run(args.ref, case, home), run(args.new, case, home)
     except subprocess.CalledProcessError as e: return index, f"setup failed: {e.stderr.decode()}"
     if a == b: return index, None
+    if gives_up(case, a, b): return index, GAVE_UP
     if varies(case) and any(run(args.ref, case, home) == b for _ in range(RUNS)): return index, OTHER_RUN
     if tells_time(args, case, home, a, b): return index, None
     text = [str(case)]
@@ -557,6 +563,22 @@ def pack_7z(files, rng):
         subprocess.run([shutil.which("7zz") or "7z", "a", "-mmt=1", *method, "../out.7z", "."], cwd=folder + "/in", check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         with open(folder + "/out.7z", "rb") as f: return f.read()
 
+def pack_rar(files, rng):
+    with tempfile.TemporaryDirectory() as folder:
+        for name, data in files.items():
+            path = os.path.join(folder, "in", name.strip("/").replace("..", "up"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f: f.write(data)
+        old = rng.random() < .5
+        options = ["-ma4" if old else "-ma5", f"-m{rng.choice([0, 0, 1, 3, 5])}"]
+        if rng.random() < .4: options.append("-s")
+        if rng.random() < .4: options.append(rng.choice(["-md128k", "-md256k"]))
+        if old and rng.random() < .4: options.append("-mc16:32t+")
+        options += rng.choice([[]] * 12 + [["-psecret"], ["-hpsecret"], ["-v2k"], ["-ver"], ["-htb"], ["-qo+"]])
+        subprocess.run(["rar", "a", "-idq", "-r", *options, "../out.rar", "."], cwd=folder + "/in", check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        name = sorted(n for n in os.listdir(folder) if n != "in")[0]
+        with open(os.path.join(folder, name), "rb") as f: return f.read()
+
 BUNDLERS = {"tar": pack_tar, "zip": pack_zip}
 if shutil.which("7zz") or shutil.which("7z"): BUNDLERS["7z"] = pack_7z
 
@@ -564,9 +586,9 @@ def pack_file(name, data, rng):
     kind = rng.choice(list(SQUEEZERS))
     return f"{name}.{kind}", SQUEEZERS[kind](data, rng)
 
-def pack_folder(name, files, rng):
-    kind = rng.choice(list(BUNDLERS))
-    data = BUNDLERS[kind](files, rng)
+def pack_folder(name, files, rng, rar=False):
+    kind = "rar" if rar else rng.choice(list(BUNDLERS))
+    data = pack_rar(files, rng) if rar else BUNDLERS[kind](files, rng)
     if kind != "tar" or rng.random() < .5: return f"{name}.{kind}", data
     return pack_file(f"{name}.tar", data, rng)
 
@@ -603,7 +625,11 @@ def archive_cases(rng, args):
     for depth in ("0", "1", "4"):
         for argv in (["git", "-l", "trace", "-r", "-", "-f", "json"], ["git", "-v"], ["git", "--staged", "-v", "-l", "debug"], ["git", "--pre-commit", "-v", "-l", "debug"], ["git", "--log-opts=-1", "-v"]): yield Case(argv + ["--max-archive-depth", depth], some, setup=setup)
 
-def packed_cases(rng, args):
+def rar_cases(rng, args):
+    """The same with RAR, which needs the `rar` program."""
+    if shutil.which("rar"): yield from packed_cases(rng, args, .6)
+
+def packed_cases(rng, args, rars=0):
     """Random archives in archives, many of them broken."""
     rules = samples(args)
     names = ["a.txt", "b/c.py", "d.tf", "e.yaml", "f.md", "node_modules/x.js", "h.json", "i.ipynb", "x.p12"]
@@ -614,13 +640,13 @@ def packed_cases(rng, args):
             for _ in range(rng.randint(1, 4)): out += gap * (rng.choice([rng.randint(0, 40_000), rng.randint(30_000, 33_000), rng.randint(95_000, 103_000)]) // len(gap)) + random_text(rng, rules)
         return out
     def thing(depth):
-        kind = rng.random()
+        kind = rng.random() + (.3 if rars and depth else 0)
         if depth == 0 or kind < .3:
             name, data = rng.choice(names), text()
         elif kind < .6: name, data = pack_file(rng.choice(names), text(), rng)
-        else: name, data = pack_folder(f"in{depth}", dict(thing(depth - 1) for _ in range(rng.randint(1, 5))), rng)
+        else: name, data = pack_folder(f"in{depth}", dict(thing(depth - 1) for _ in range(rng.randint(1, 5))), rng, rars and rng.random() < rars)
         return name, damage(data, rng) if rng.random() < .12 else data
-    for _ in range(args.count): yield Case(["dir", "-l", "debug", "-r", "-", "-f", "json", "--max-archive-depth", rng.choice("123456")], dict(thing(rng.randint(1, 3)) for _ in range(rng.randint(1, 3))))
+    for _ in range(args.count): yield Case(["dir", "-l", "debug", "-r", "-", "-f", "json", "--max-archive-depth", rng.choice("123456")], dict(thing(rng.randint(1, 3)) for _ in range(rng.randint(1, 3))), wait=8 if rars else 60)
 
 def damaged_cases(rng, args):
     """Broken files of one kind each."""
@@ -733,7 +759,7 @@ def random_cases(rng, args):
         if rng.random() < .1: argv += [f"--redact={rng.randint(0, 110)}"]
         yield Case(argv, files, setup=setup)
 
-GROUPS = {"flags": flag_cases, "complete": complete_cases, "broken": broken_cases, "template": template_cases, "text": text_cases, "config": config_cases, "toml": toml_cases, "mixed": mixed_cases, "long": long_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "damaged": damaged_cases, "random": random_cases}
+GROUPS = {"flags": flag_cases, "complete": complete_cases, "broken": broken_cases, "template": template_cases, "text": text_cases, "config": config_cases, "toml": toml_cases, "mixed": mixed_cases, "long": long_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "rars": rar_cases, "damaged": damaged_cases, "random": random_cases}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -754,15 +780,16 @@ def main():
         with multiprocessing.Pool() as pool:
             for name in args.groups or GROUPS:
                 jobs = ((i, c, args) for i, c in enumerate(GROUPS[name](random.Random(f"{args.seed}{name}"), args)))
-                total = bad = other = 0
+                total = bad = other = gave_up = 0
                 for i, problem in pool.imap(check, jobs, 4):
                     total += 1
                     if problem == OTHER_RUN: other += 1
+                    elif problem == GAVE_UP: gave_up += 1
                     elif problem:
                         bad += 1
                         if bad <= args.show: print(f"#{i} {problem}")
                 failed += bad
-                print(f"{name}: {total - bad} of {total} the same" + (f", {other} of them only as in {OTHER_RUN[8:]}" if other else ""), flush=True)
+                print(f"{name}: {total - bad} of {total} the same" + (f", {other} of them only as in {OTHER_RUN[8:]}" if other else "") + (f", {gave_up} of them {GAVE_UP}" if gave_up else ""), flush=True)
     finally: shutil.rmtree(args.work, ignore_errors=True)
     sys.exit(failed > 0)
 

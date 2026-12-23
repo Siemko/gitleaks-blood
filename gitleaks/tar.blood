@@ -332,6 +332,13 @@ priv fn Tar.entry(mut t: Tar, mut flow: Flow, move h: TarHeader) -> TarEntry fai
     end.gulp = t.end.gulp
     end.hold = t.end.hold
     if t.end.sure < std.u64.MAX { end.sure = std.num.max(t.end.sure, t.at) - t.at }
+    if to - t.at < t.left {
+        end.holders = [f for f in t.end.holders]
+        end.start = t.end.start
+        end.before = t.text[t.at.saturating_sub(8)..t.at].to_vec()
+        end.raw = t.end.raw.clone()
+        end.raw_from = t.end.raw_from
+    }
     TarEntry { name: h.name, folder, from: t.at, to, end, filled: .None }
 }
 

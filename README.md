@@ -96,10 +96,8 @@ pub fn main() fails { gitleaks.BadConfig, envspec.SyntaxError, std.sys.IoError }
   Putting a map into itself with `set` is an error instead of a crash. A time printed with a verb that doesn't fit
   shows `<nil>` where Go shows its tables for the time zone.
 - **`--diagnostics`** checks its arguments, but can't write Go's profiles.
-- **Archives**, which are only read with `--max-archive-depth`. RAR isn't supported yet. What could be read of a damaged
-  zstd file before the damage isn't scanned, and some messages about damaged files differ. In 7z files packed with BCJ2,
-  Copy or a filter for PowerPC, ARM or SPARC, a large file can be cut into chunks at other places, which can change a
-  finding near a cut. An lzip file that is cut off crashes the original; here it can't be read.
+- **Archives**, which are only read with `--max-archive-depth`. Some broken ones crash the original or hang it forever:
+  lzip files that are cut off, and RAR files that are cut off or have an altered header. Here they count as broken.
 - **Schemas.** Brackets can be nested 1,000 deep. Some error messages show characters that are new in Unicode 17
   differently.
 

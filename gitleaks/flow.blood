@@ -24,6 +24,12 @@ struct Flow {
     from: u64 = 0
     to: u64 = 0
     room: u64 = 65_536
+    /// What a buffer reads from, if that matters: where it starts there, and that itself.
+    base: u64 = 0
+    under: Vec<Flow> = []
+    /// For `None`, the places that no read goes past, and the most that a read gives.
+    cuts: Vec<u64> = []
+    gulp: u64 = std.u64.MAX
 }
 
 /// How much Go reads at once to skip something, and to copy it to a file.
@@ -38,14 +44,20 @@ fn Flow.read(mut f: Flow, most: u64, faulty: bool) -> Option<u64> {
     if most == 0 { return .Some(f.at) }
     let left = f.len - f.at
     match f.hold {
-        .None => { f.at += std.num.min(most, left) },
+        .None => {
+            let to = f.at + std.num.min(most, left)
+            while f.next < f.cuts.len() && f.cuts[f.next] <= f.at { f.next += 1 }
+            if f.next < f.cuts.len() { to = std.num.min(to, f.cuts[f.next]) }
+            if f.gulp < std.u64.MAX { to = std.num.min(to, if std.os.target() == .Linux { f.at / 4096 * 4096 } else { f.at } + f.gulp) }
+            f.at = to
+        },
         .Buffer => {
             if f.ahead <= f.at {
                 if most >= SMALL_BUFFER {
-                    f.at += std.num.min(most, left)
+                    f.at = f.source(f.at, most)
                     return .Some(f.at)
                 }
-                f.ahead = f.at + std.num.min(SMALL_BUFFER, left)
+                f.ahead = f.source(f.at, SMALL_BUFFER)
             }
             f.at += std.num.min(most, f.ahead - f.at)
         },
@@ -66,6 +78,15 @@ fn Flow.read(mut f: Flow, most: u64, faulty: bool) -> Option<u64> {
         },
     }
     .Some(f.at)
+}
+
+/// How far a buffer gets with a read of what is under it.
+fn Flow.source(mut f: Flow, from: u64, most: u64) -> u64 {
+    if f.under.is_empty() || most == 0 || from >= f.len { return std.num.min(from.saturating_add(most), f.len) }
+    let most = std.num.min(most, f.len - from)
+    f.under[0].at = f.base + from
+    let to = f.under[0].read(most, false) ?? return from
+    std.num.min(to - f.base, f.len)
 }
 
 priv fn Flow.converted(mut f: Flow) -> u64 {

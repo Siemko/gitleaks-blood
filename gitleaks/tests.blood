@@ -669,3 +669,31 @@ test "every rule finds its examples, and nothing in the others" {
         assert checked > 1000
     }
 }
+
+// `4.rar` and `5.rar` use the filters for x86 and tables, `4-text.rar` packs text with PPMd.
+test "RAR files unpack to what was packed" {
+    provide { std.sys.Host, std.os.Libc } {
+        for name in ["4.rar", "4-text.rar", "5.rar", "stored.rar"] {
+            let text = load("rar/$name")?
+            let a = Rar { text: text, flow: Flow { hold: .Buffer, len: text.len() }, fault: "", seeks: true }
+            assert a.open()
+            let got: Vec<str> = []
+            while true {
+                let f = try { a.next()? } catch { _ => fail BadCase { why: "$name: broken" } } ?? break
+                let part = ""
+                if f.version > 0 {
+                    let s = a.unpack(f, false)
+                    part = "${s.text.len()} ${std.hash.crc32(s.text)}${s.end.fault}"
+                } else {
+                    let (from, to, end) = a.stored(f)
+                    a.flow.go_to(to, 0)
+                    part = "${to - from} ${std.hash.crc32(text[from..to])}${end.fault}"
+                }
+                assert (f.version == 0) == (name == "stored.rar")
+                got.push("${std.text.from_utf8_lossy(f.name)} $part")
+            }
+            std.slice.sort(mut got)
+            std.test.assert_eq_str(name, std.text.join(got, ", "), "a.txt 444 2409443705, b.txt 90 2637690733, c.bin 3200 2526993834, d.bin 3600 2872607733")
+        }
+    }
+}

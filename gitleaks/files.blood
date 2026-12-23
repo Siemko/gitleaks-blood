@@ -3,7 +3,7 @@ namespace gitleaks
 
 /// How much of a file is looked at in one go, how far that may grow to end at an empty line, and
 /// how much is read ahead for it. The findings depend on all three.
-priv const CHUNK: u64 = 100_000
+const CHUNK: u64 = 100_000
 priv const MAX_PEEK: u64 = 25_000
 const READ_AHEAD: u64 = 4096
 
@@ -485,6 +485,7 @@ fn Detector.scan_stream(d: Detector, mut s: Scanner, text: [u8], cuts: [u64], ba
                 // A pipe there holds 16 pages, and the first one may be used up in part.
                 ahead = std.num.min(ahead, (base + at) / 4096 * 4096 + PIPE_SIZE - base)
             }
+            if !fault.is_empty() && at + chunk <= text.len() && end.sure < text.len() { reads.len = last_sure(s.flow, cuts, base, text, end, ahead, READ_AHEAD) }
             if text.len() > end.most { reads.len = if ahead > end.most { at } else { last_read(s.flow, cuts, base, text.len(), end, ahead, READ_AHEAD) } }
             if at == reads.len {
                 if !end.fault.is_empty() { s.logs.say(.Error, "", stream_fields(origin, "could not read file: $fault")) }
@@ -549,6 +550,14 @@ fn last_read(flow: Flow, cuts: [u64], base: u64, len: u64, end: End, from: u64, 
         at = to
     }
     at
+}
+
+/// Where such reads end when the one that runs into the fault only gives what is sure.
+fn last_sure(flow: Flow, cuts: [u64], base: u64, text: [u8], end: End, from: u64, step: u64) -> u64 {
+    let e = end.clone()
+    e.most = text.len() - 1
+    let at = last_read(flow, cuts, base, text.len(), e, from, step)
+    std.num.min(text.len(), std.num.max(at + end.ready(text, at, base), end.sure))
 }
 
 /// How much a first read of this size gives.

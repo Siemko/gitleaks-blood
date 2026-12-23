@@ -266,7 +266,7 @@ priv fn turn_back(mut out: Vec<u8>, filters: Vec<(u8, u32)>, start: u64, end: u6
 /// How many bytes the filters have ready after a read that ended at `at`, where `text` starts at
 /// `base` in the whole.
 fn End.ready(e: End, text: [u8], at: u64, base: u64) -> u64 {
-    if at == 0 || base + at <= e.start { return 0 }
+    if base + at <= e.start { return 0 }
     let to = at
     for f in e.holders {
         let done = base + to - e.start
@@ -274,10 +274,10 @@ fn End.ready(e: End, text: [u8], at: u64, base: u64) -> u64 {
         let rest = match f {
             .X86 => {
                 let n = std.num.min(done, 4)
-                for k in 5u64..9 { if i >= k && b_jump(text, i - k) { n = k - 5 } }
+                for k in 5u64..9 { if e.back(text, i, k) & 0xfe == 0xe8 && (e.back(text, i, k - 4) == 0 || e.back(text, i, k - 4) == 255) { n = k - 5 } }
                 n
             },
-            .Thumb => if done < 4 { done } else if done % 2 == 0 && i >= 4 && text[i - 3] & 0xf8 == 0xf0 && text[i - 1] & 0xf8 == 0xf8 { 0 } else { 2 + done % 2 },
+            .Thumb => if done < 4 { done } else if done % 2 == 0 && e.back(text, i, 3) & 0xf8 == 0xf0 && e.back(text, i, 1) & 0xf8 == 0xf8 { 0 } else { 2 + done % 2 },
             .Itanium => done % 16,
             _ => done % 4,
         }
@@ -286,7 +286,12 @@ fn End.ready(e: End, text: [u8], at: u64, base: u64) -> u64 {
     to - at
 }
 
-priv fn b_jump(text: [u8], i: u64) -> bool { text[i] & 0xfe == 0xe8 && (text[i + 4] == 0 || text[i + 4] == 255) }
+/// The byte that many places before `at`, or 0.
+priv fn End.back(e: End, text: [u8], at: u64, places: u64) -> u8 {
+    if places <= at { return text[at - places] }
+    let n = e.before.len() + at
+    if places <= n { e.before[n - places] } else { 0 }
+}
 
 priv fn jumps(kind: u8) -> Option<Filter> {
     match kind { 4 => .Some(.X86), 5 => .Some(.PowerPc), 6 => .Some(.Itanium), 7 => .Some(.Arm), 8 => .Some(.Thumb), 9 => .Some(.Sparc), _ => .None }
