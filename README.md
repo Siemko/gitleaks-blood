@@ -97,6 +97,9 @@ pub fn main() fails { gitleaks.BadConfig, envspec.SyntaxError, std.sys.IoError }
 Some oddities are kept on purpose, as the findings depend on them. The original takes every file for an archive that
 has `.br`, `.gz` or `.zip` anywhere in its name, such as `config.browser.ts`, and skips it without a word.
 
+On Linux, what the original finds in archives in git history can change from run to run, as it depends on how fast git
+writes. The port always gives the same answer, one of those. The comparison allows for this.
+
 Windows isn't supported.
 
 ## Tests

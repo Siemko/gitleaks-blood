@@ -91,12 +91,20 @@ def tidy_report(data):
     except ValueError: pass
     return data
 
+# On Linux the original reads archives in git history from a pipe and takes what is there at the moment, so where its
+# chunks end, and with that a few findings, changes from run to run. Ours then has to match one of its runs.
+RUNS = 40
+OTHER_RUN = "matches another run of the original"
+
+def varies(case): return sys.platform == "linux" and case.argv[0] == "git" and "--max-archive-depth" in case.argv
+
 def check(job):
     index, case, args = job
     home = os.path.join(args.work, f"c{os.getpid()}")
     try: a, b = run(args.ref, case, home), run(args.new, case, home)
     except subprocess.CalledProcessError as e: return index, f"setup failed: {e.stderr.decode()}"
     if a == b: return index, None
+    if varies(case) and any(run(args.ref, case, home) == b for _ in range(RUNS)): return index, OTHER_RUN
     text = [str(case)]
     for key in a:
         if a[key] == b[key]: continue
@@ -737,14 +745,15 @@ def main():
         with multiprocessing.Pool() as pool:
             for name in args.groups or GROUPS:
                 jobs = ((i, c, args) for i, c in enumerate(GROUPS[name](random.Random(f"{args.seed}{name}"), args)))
-                total = bad = 0
+                total = bad = other = 0
                 for i, problem in pool.imap(check, jobs, 4):
                     total += 1
-                    if problem:
+                    if problem == OTHER_RUN: other += 1
+                    elif problem:
                         bad += 1
                         if bad <= args.show: print(f"#{i} {problem}")
                 failed += bad
-                print(f"{name}: {total - bad} of {total} the same", flush=True)
+                print(f"{name}: {total - bad} of {total} the same" + (f", {other} of them only as in {OTHER_RUN[8:]}" if other else ""), flush=True)
     finally: shutil.rmtree(args.work, ignore_errors=True)
     sys.exit(failed > 0)
 
