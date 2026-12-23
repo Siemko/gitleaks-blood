@@ -1,0 +1,180 @@
+/// `gitleaks __complete`, which shells ask what can come next. It does what the cobra library does.
+namespace gitleaks_cli
+
+/// The first line about a flag.
+priv fn flag_about(command: str, name: str) -> str {
+    match name {
+        "baseline-path" => "path to baseline with issues that can be ignored",
+        "config" => "config file path",
+        "diagnostics" => "enable diagnostics (http OR comma-separated list: cpu,mem,trace). cpu=CPU prof, mem=memory prof, trace=exec tracing, http=serve via net/http/pprof",
+        "diagnostics-dir" => "directory to store diagnostics output files when not using http mode (defaults to current directory)",
+        "enable-rule" => "only enable specific rules by id",
+        "exit-code" => "exit code when leaks have been encountered",
+        "follow-symlinks" => "scan files that are symlinks to other files",
+        "gitleaks-ignore-path" => "path to .gitleaksignore file or folder containing one",
+        "ignore-gitleaks-allow" => "ignore gitleaks:allow comments",
+        "log-level" => "log level (trace, debug, info, warn, error, fatal)",
+        "log-opts" => "git log options",
+        "max-archive-depth" => "allow scanning into nested archives up to this depth (default \"0\", no archive traversal is done)",
+        "max-decode-depth" => "allow recursive decoding up to this depth",
+        "max-target-megabytes" => "files larger than this will be skipped",
+        "no-banner" => "suppress banner",
+        "no-color" => "turn off color for verbose output",
+        "no-descriptions" => "disable completion descriptions",
+        "no-git" => "treat git repo as a regular directory and scan those files, --log-opts has no effect on the scan when --no-git is set",
+        "pipe" => "scan input from stdin, ex: `cat some_file | gitleaks detect --pipe`",
+        "platform" => "the target platform used to generate links (github, gitlab)",
+        "pre-commit" => "scan using git diff",
+        "redact" => "redact secrets from logs and stdout. To redact only parts of the secret just apply a percent value from 0..100. For example --redact=20 (default 100%)",
+        "report-format" => "output format (json, csv, junit, sarif, template)",
+        "report-path" => "report file (use \"-\" for stdout)",
+        "report-template" => "template file used to generate the report (implies --report-format=template)",
+        "source" => "path to source",
+        "staged" => if command == "gitleaks git" { "scan staged commits (good for pre-commit)" } else { "detect secrets in a --staged state" },
+        "timeout" => "set a timeout for gitleaks commands in seconds (default \"0\", no timeout is set)",
+        "verbose" => "show verbose output from scan",
+        "version" => "version for gitleaks",
+        _ => "help for ${last_word(command)}",
+    }
+}
+
+priv fn last_word(command: str) -> str {
+    let words = command.split(" ")
+    words[words.len() - 1].clone()
+}
+
+priv fn command_about(name: str) -> str {
+    match name {
+        "completion" => "Generate the autocompletion script for the specified shell",
+        "dir" => "scan directories or files for secrets",
+        "git" => "scan git repositories for secrets",
+        "help" => "Help about any command",
+        "stdin" => "detect secrets from stdin",
+        "version" => "display gitleaks version",
+        _ => "Generate the autocompletion script for $name",
+    }
+}
+
+/// What can come next, and what the shell should do. Zero means that it can also offer files, four
+/// that it shouldn't.
+priv struct Offers {
+    list: Vec<(str, str)>
+    directive: u64
+    problem: str
+}
+
+priv fn no_offers(directive: u64, problem: str) -> Offers { Offers { list: [], directive, problem: problem.clone() } }
+
+/// The subcommands of `command` that start with `typed`.
+priv fn commands_with(command: str, typed: str) -> Vec<(str, str)> {
+    [(name.clone(), command_about(name)) for name in subcommands(command) if name != "detect" && name != "protect" && name.starts_with(typed)]
+}
+
+fn complete(args: Vec<Vec<u8>>, descriptions: bool) -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Clock } {
+    if args.is_empty() {
+        let text = usage("gitleaks version").replace("gitleaks version [flags]\n", "gitleaks __complete [command-line]\n\nAliases:\n  __complete, __completeNoDesc\n").replace("help for version", "help for __complete")
+        write_quietly(2, "Error: requires at least 1 arg(s), only received 0\n$text\n")
+        return Console { level: .Info, color: !is_filled("NO_COLOR") }.fatal("requires at least 1 arg(s), only received 0", "").code
+    }
+    let before = [args[i].clone() for i in 0..args.len() - 1]
+    let shown = shown_list(before)
+    let offers = try {
+        let command = find_command(mut before, true)?
+        offers_for(command, before, std.text.from_utf8_lossy(args[args.len() - 1]))
+    } catch {
+        Misuse { .. } => no_offers(0, "unable to find a command for arguments: $shown"),
+    }
+    if !offers.problem.is_empty() { write_quietly(2, "[Debug] [Error] ${offers.problem}\n") }
+    let wanted = env_text("GITLEAKS_COMPLETION_DESCRIPTIONS")
+    if wanted.is_empty() { wanted = env_text("COBRA_COMPLETION_DESCRIPTIONS") }
+    let long = match wanted {
+        "0" | "f" | "F" | "false" | "FALSE" | "False" => false,
+        _ => descriptions,
+    }
+    let out = ""
+    for (name, about) in offers.list { out.push(if long { "$name\t$about\n" } else { "$name\n" }) }
+    write_quietly(1, "$out:${offers.directive}\n")
+    write_quietly(2, "Completion ended with directive: ${if offers.directive == 0 { "ShellCompDirectiveDefault" } else { "ShellCompDirectiveNoFileComp" }}\n")
+    0
+}
+
+priv fn shown_list(args: Vec<Vec<u8>>) -> str { "[${std.text.join([std.text.from_utf8_lossy(a) for a in args], " ")}]" }
+
+priv fn offers_for(command: str, args: Vec<Vec<u8>>, last: str) -> Offers {
+    let flags = command_flags(command)
+    // The flag that `typed` is the value of, if any.
+    let typed = last.clone()
+    let name = ""
+    let given = args.clone()
+    let same_word = false
+    if typed.starts_with("-") {
+        let found = try last.find("=")
+        if found is .Ok(equals) {
+            let flag = last[0..equals]
+            same_word = true
+            name = if flag.starts_with("--") { flag[2..].clone() } else { flag[flag.len() - 1..].clone() }
+            typed = last[equals + 1..].clone()
+        }
+    }
+    if name.is_empty() && !args.is_empty() && (same_word || !typed.starts_with("-")) {
+        let prior = std.text.from_utf8_lossy(args[args.len() - 1])
+        let is_flag = (prior.len() >= 3 && prior.starts_with("--")) || (prior.len() >= 2 && prior.byte(0) == '-' && prior.byte(1) != '-')
+        if is_flag && !prior.contains("=") {
+            name = if prior.starts_with("--") { prior[2..].clone() } else { prior[prior.len() - 1..].clone() }
+            given.truncate(given.len() - 1)
+        }
+    }
+    let of_flag = false
+    let unknown = false
+    if !name.is_empty() {
+        if flags.find_index({ f => f.name == name || (name.len() == 1 && f.short == name) }) is .Some(at) {
+            of_flag = same_word || bare(flags[at]).is_empty()
+            if !of_flag { given = args.clone() }
+        } else {
+            unknown = true
+            given = args.clone()
+            typed = last.clone()
+        }
+    }
+    let matches = try { parse(command, given)? } catch {
+        Misuse { message, .. } => { return no_offers(0, "Error while parsing flags from args ${shown_list(given)}: $message") },
+    }
+    // After `--` everything is an argument.
+    let ended = given.clone()
+    ended.push(b"--".to_vec())
+    let after_end = if (try parse(command, ended)) is .Ok(m) { m.args.len() > matches.args.len() } else { false }
+    if unknown && !after_end { return no_offers(0, "Subcommand '${last_word(command)}' does not support flag '$name'") }
+    if matches.has("help") || matches.has("version") { return no_offers(4, "") }
+    if !of_flag && !after_end && typed.starts_with("-") && !typed.contains("=") {
+        let all: Vec<(str, str)> = []
+        for own in [false, true] {
+            if command == "gitleaks" && !own { continue }
+            let names = [f.name.clone() for f in flags if command == "gitleaks" || own == (f.name == "help" || !global_flags().any({ g => g.name == f.name }))]
+            names.sort()
+            for flag in names {
+                if matches.given.contains(flag) && flag != "enable-rule" { continue }
+                let about = flag_about(command, flag)
+                if "--$flag".starts_with(typed) { all.push(("--$flag", about.clone())) }
+                let short = short_of(flags, flag)
+                if !short.is_empty() && "-$short".starts_with(typed) { all.push(("-$short", about)) }
+            }
+        }
+        return Offers { list: all, directive: 4, problem: "" }
+    }
+    if of_flag && !after_end { return no_offers(0, "") }
+    if command == "gitleaks help" {
+        let words = matches.args.clone()
+        let topic = try { find_command(mut words, true)? } catch { Misuse { .. } => { return no_offers(4, "") } }
+        return Offers { list: commands_with(topic, typed), directive: 4, problem: "" }
+    }
+    if command.starts_with("gitleaks completion") {
+        return Offers { list: if matches.args.is_empty() && !of_flag { commands_with(command, typed) } else { [] }, directive: 4, problem: "" }
+    }
+    if command == "gitleaks" && matches.args.is_empty() && !of_flag { return Offers { list: commands_with(command, typed), directive: 4, problem: "" } }
+    no_offers(0, "")
+}
+
+priv fn short_of(flags: Vec<Flag>, name: str) -> str {
+    for f in flags { if f.name == name { return f.short.clone() } }
+    ""
+}

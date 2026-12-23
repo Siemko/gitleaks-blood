@@ -107,6 +107,8 @@ pub struct Matches {
     values: Map<str, Vec<u8>>
     lists: Map<str, Vec<str>>
     args: Vec<Vec<u8>>
+    /// The flags that were there.
+    given: Vec<str>
 }
 
 pub fn Matches.bytes(m: Matches, name: str) -> Vec<u8> { m.values.lookup(name) ?? [] }
@@ -127,8 +129,10 @@ priv fn takes_next(flags: Vec<Flag>, arg: [u8]) -> bool {
 }
 
 /// The first argument that isn't a flag or the value of one.
-priv fn first_word(command: str, args: Vec<Vec<u8>>, end_early: bool) -> Option<u64> {
+priv fn first_word(command: str, args: Vec<Vec<u8>>, end_early: bool, completing: bool) -> Option<u64> {
     let flags = command_flags(command)
+    // For completions, these two only get there later.
+    if completing { flags = [f.clone() for f in flags if f.name != "help" && f.name != "version"] }
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i]
@@ -146,9 +150,9 @@ priv fn first_word(command: str, args: Vec<Vec<u8>>, end_early: bool) -> Option<
 }
 
 /// Find the command and take its name out of the arguments.
-priv fn find_command(mut args: Vec<Vec<u8>>) -> str fails { Misuse } {
+priv fn find_command(mut args: Vec<Vec<u8>>, completing: bool) -> str fails { Misuse } {
     let command = "gitleaks"
-    while first_word(command, args, true) is .Some(at) {
+    while first_word(command, args, true, completing) is .Some(at) {
         if subcommand(command, args[at]) is .Some(next) {
             let _ = try args.remove(at)
             command = next
@@ -186,7 +190,7 @@ priv fn distance(a: [u8], b: [u8]) -> u64 {
 }
 
 priv fn parse(command: str, args: Vec<Vec<u8>>) -> Matches fails { Misuse } {
-    let m = Matches { command: command.clone(), flags: command_flags(command), values: Map.new<str, Vec<u8>>(), lists: Map.new<str, Vec<str>>(), args: [] }
+    let m = Matches { command: command.clone(), flags: command_flags(command), values: Map.new<str, Vec<u8>>(), lists: Map.new<str, Vec<str>>(), args: [], given: [] }
     for f in m.flags { m.values.insert(f.name.clone(), std.bytes.of_str(f.start)) }
     let i: u64 = 0
     while i < args.len() {
@@ -291,6 +295,7 @@ pub fn Matches.set(mut m: Matches, at: u64, value: [u8]) fails { Misuse } {
         fail m.misuse("invalid argument ${gitleaks.quoted(value)} for \"$shown\" flag: $problem")
     }
     let kept = if m.flags[at].kind == .Bool { std.bytes.of_str(if text.starts_with("1") || std.text.lower(text).starts_with("t") { "true" } else { "false" }) } else { value.to_vec() }
+    m.given.push(name.clone())
     m.values.insert(name, kept)
 }
 

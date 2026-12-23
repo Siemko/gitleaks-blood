@@ -13,9 +13,12 @@ priv fn run_program() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sy
     std.sys.Process.ignore_sigpipe()
     let args: Vec<Vec<u8>> = [a.view_of().to_vec() for a in std.os.args_bytes()]
     if !args.is_empty() && args[0] == b"schema".to_vec() { return schema([args[i].clone() for i in 1..args.len()]) }
+    if !args.is_empty() && (args[0] == b"__complete".to_vec() || args[0] == b"__completeNoDesc".to_vec()) {
+        return complete([args[i].clone() for i in 1..args.len()], args[0] == b"__complete".to_vec())
+    }
     let console = Console { level: .Info, color: !is_filled("NO_COLOR") }
     try {
-        let command = find_command(mut args)?
+        let command = find_command(mut args, false)?
         run(parse(command, args)?, mut console)?
         0
     } catch {
@@ -58,10 +61,15 @@ priv fn run(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env, 
                 command = next
             }
             if command == "gitleaks" && !m.args.is_empty() {
+                // At this point the original doesn't have these two flags yet.
+                let lines = [l.clone() for l in ROOT_USAGE.split("\n") if !l.contains("  help for gitleaks") && !l.contains("  version for gitleaks")]
                 let topics = ["`${std.text.from_utf8_lossy(a)}`" for a in m.args]
-                return write_quietly(2, "Unknown help topic [${std.text.join(topics, " ")}]\n$ROOT_USAGE")
+                return write_quietly(2, "Unknown help topic [${std.text.join(topics, " ")}]\n${std.text.join(lines, "\n")}")
             }
             print_help(command)
+        },
+        "gitleaks completion bash" | "gitleaks completion fish" | "gitleaks completion powershell" | "gitleaks completion zsh" => {
+            write_quietly(1, completion_script(last_word(m.command), !m.has("no-descriptions")))
         },
         "gitleaks version" => write_quietly(1, "${gitleaks.VERSION}\n"),
         _ => scan(m, mut console)?,

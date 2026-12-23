@@ -111,6 +111,23 @@ def check(job):
 AWS = "AKIAIMNOJVGFDXXXE4OA"
 SAMPLE = f'aws_key = "{AWS}" # <x> & \'q\'\n'
 
+def complete_cases(rng, args):
+    """What `gitleaks __complete` offers for half a command line."""
+    commands = [[], [], ["dir"], ["file"], ["git"], ["stdin"], ["version"], ["detect"], ["protect"], ["help"], ["help", "completion"], ["completion"], ["completion", "bash"], ["nope"], ["help", "nope"]]
+    pieces = ["-v", "--verbose", "--no-banner", "-l", "--log-level", "--log-level=debug", "-ldebug", "--exit-code", "--exit-code=1", "--exit-code=x", "5", "x", "--", "-", "--redact", "--redact=5", "-c", "-vc",
+              "--enable-rule", "--enable-rule=a", "a,b", "--source", "-s", "--staged", "--platform", "--nope", "-x", "--help", "-h", "--version", "--no-descriptions", "dir", "completion", ""]
+    ends = ["", "", "-", "-", "--", "--", "--r", "--no", "--s", "--exit-code", "--exit-code=", "--log-level=d", "-l", "-l=", "-vl=x", "-x=", "--nope=", "--nope", "d", "g", "x", "./", "b", "-v", "--=", "-=", "---", "--h", "co", "a b", "\u017c"]
+    yield Case(["__complete"])
+    yield Case(["__completeNoDesc"])
+    for v in ("0", "f", "false", "1", "true", "nope", ""):
+        yield Case(["__complete", "g"], env={"GITLEAKS_COMPLETION_DESCRIPTIONS": v})
+        yield Case(["__complete", "g"], env={"COBRA_COMPLETION_DESCRIPTIONS": v})
+        yield Case(["__complete", "g"], env={"COBRA_COMPLETION_DESCRIPTIONS": "0", "GITLEAKS_COMPLETION_DESCRIPTIONS": v})
+    for _ in range(args.count):
+        words = rng.choice(commands) + [rng.choice(pieces) for _ in range(rng.choice((0, 0, 1, 1, 2, 3)))]
+        if rng.random() < 0.1: rng.shuffle(words)
+        yield Case([rng.choice(["__complete", "__complete", "__completeNoDesc"])] + words + [rng.choice(ends)])
+
 def flag_cases(rng, args):
     f = {"a.py": SAMPLE}
     commands = [[], ["dir"], ["file"], ["directory"], ["git"], ["stdin"], ["version"], ["detect"], ["protect"], ["help"], ["completion"]]
@@ -508,7 +525,7 @@ def random_cases(rng, args):
         if rng.random() < .1: argv += [f"--redact={rng.randint(0, 110)}"]
         yield Case(argv, files, setup=setup)
 
-GROUPS = {"flags": flag_cases, "text": text_cases, "config": config_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "damaged": damaged_cases, "random": random_cases}
+GROUPS = {"flags": flag_cases, "complete": complete_cases, "text": text_cases, "config": config_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "damaged": damaged_cases, "random": random_cases}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
