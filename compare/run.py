@@ -67,7 +67,8 @@ def tidy_errors(err):
     # The original picks one of these at random.
     err = re.sub(rb"application/(vnd.ms-powerpoint|vnd.ms-excel|msword)", b"application/<office>", err)
     err = re.sub(rb"application/(x-unix-archive|vnd.debian.binary-package)", b"application/<ar>", err)
-    lines = err.split(b"<time>")
+    # Only said when the machine is busy.
+    lines = [l for l in err.split(b"<time>") if b"Taking longer than" not in l]
     return [lines[0]] + sorted(l for l in lines[1:])
 
 def tidy_output(out):
@@ -378,11 +379,11 @@ def main():
             for name in args.groups or GROUPS:
                 jobs = ((i, c, args) for i, c in enumerate(GROUPS[name](random.Random(f"{args.seed}{name}"), args)))
                 total = bad = 0
-                for _, problem in pool.imap(check, jobs, 4):
+                for i, problem in pool.imap(check, jobs, 4):
                     total += 1
                     if problem:
                         bad += 1
-                        if bad <= args.show: print(problem)
+                        if bad <= args.show: print(f"#{i} {problem}")
                 failed += bad
                 print(f"{name}: {total - bad} of {total} the same", flush=True)
     finally: shutil.rmtree(args.work, ignore_errors=True)

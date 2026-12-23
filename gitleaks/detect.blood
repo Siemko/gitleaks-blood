@@ -453,7 +453,8 @@ priv fn Scanner.finding_allowed(
     for a in lists {
         let target: [u8] = match a.target { .Secret => f.secret, .Match => f.matched, .Line => line }
         let regex = !target.is_empty() && s.matches(a.regexes, target)
-        let word: Option<str> = if a.stop_words.is_empty() || (regex && !a.all) { .None } else { stop_word(a.stop_words, f.secret) }
+        let enough = regex && !a.all && !s.logs.wants(.Trace)
+        let word: Option<str> = if a.stop_words.is_empty() || enough { .None } else { stop_word(a.stop_words, f.secret, s.logs.wants(.Trace)) }
         let commit = false
         let path = false
         let allowed = regex || word.is_some()
@@ -477,15 +478,24 @@ priv fn Scanner.finding_allowed(
     false
 }
 
-/// The first of `words` that is in `secret`, in any case.
-priv fn stop_word(words: Vec<str>, secret: [u8]) -> Option<str> {
+/// One of `words` that is in `secret`, in any case. With `first`, it is the longest of those that end
+/// first, which takes longer to find.
+priv fn stop_word(words: Vec<str>, secret: [u8], first: bool) -> Option<str> {
     let low = lower_bytes(secret)
     let present: [bool; 256] = [false; 256]
     for b in low { present[b.to_u64()] = true }
+    let best: Option<str> = .None
+    let best_end: u64 = 0
     for word in words {
-        if word.is_empty() || (present[word.byte(0).to_u64()] && index_of(low, word).is_some()) { return .Some(word.clone()) }
+        if !word.is_empty() && !present[word.byte(0).to_u64()] { continue }
+        let at = index_of(low, word) ?? continue
+        if !first { return .Some(word.clone()) }
+        let end = at + word.len()
+        if best is .Some(old) && (end > best_end || (end == best_end && word.len() < old.len())) { continue }
+        best = .Some(word.clone())
+        best_end = end
     }
-    .None
+    best
 }
 
 @derive(Copy)

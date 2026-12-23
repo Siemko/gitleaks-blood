@@ -183,6 +183,9 @@ priv fn Detector.finish_git(d: Detector, move all: Vec<GitOutcome>, shown: str, 
     let commits = Set.new<str>()
     let failed = false
     let aborted: u8 = 0
+    let skipped = ""
+    let advice = ""
+    let highest: u64 = 0
     for o in move all {
         let GitOutcome { findings, logs, commits: seen, errors, code, broken, .. } = move o
         scan.logs.list.append_move(move logs)
@@ -196,7 +199,14 @@ priv fn Detector.finish_git(d: Detector, move all: Vec<GitOutcome>, shown: str, 
             let harmless = line.contains("exhaustive rename detection was skipped") || line.contains("inexact rename detection was skipped")
                 || line.contains("you may want to set your diff.renameLimit") || line.contains("See \"git help gc\" for manual housekeeping")
                 || line.contains("Auto packing the repository in background for optimum performance")
-            if harmless { scan.logs.say(.Warn, line, []) } else {
+            if line.contains("rename detection was skipped") { skipped = line } else if line.contains("diff.renameLimit variable to at least ") {
+                // Every run of git says this at its end. One run would name the highest limit.
+                let limit = std.num.parse_u64(line.split("at least ")[1].split(" ")[0]) ?? 0
+                if limit >= highest {
+                    highest = limit
+                    advice = line
+                }
+            } else if harmless { scan.logs.say(.Warn, line, []) } else {
                 scan.logs.say(.Error, "[git] $line", [])
                 failed = true
             }
@@ -204,6 +214,8 @@ priv fn Detector.finish_git(d: Detector, move all: Vec<GitOutcome>, shown: str, 
         if code != 0 { aborted = code }
         if broken { break }
     }
+    if !skipped.is_empty() { scan.logs.say(.Warn, skipped, []) }
+    if !advice.is_empty() { scan.logs.say(.Warn, advice, []) }
     if failed { scan.logs.say(.Error, "", [("error", Field.Text { text: "stderr is not empty" })]) }
     if aborted != 0 {
         scan.logs.say(.Debug, "command aborted", [("error", Field.Text { text: "exit status $aborted" }), ("cmd", Field.Text { text: shown.clone() })])
