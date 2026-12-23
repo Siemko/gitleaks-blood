@@ -3,7 +3,7 @@
 namespace gitleaks
 
 /// How much is read at once.
-priv const INPUT: u64 = 32_768
+const BROTLI_INPUT: u64 = 32_768
 
 priv struct Brotli {
     input: [u8]
@@ -37,8 +37,9 @@ priv struct Role {
     before: u64
 }
 
-fn unbrotli(input: [u8], cuts: [u64], base: u64, fault: str) -> Stream {
-    let b = Brotli { input, at: 0, edge: 0, edges: read_ends(input.len(), cuts, base, INPUT), next: 0, fault: fault.clone(), out: [], cuts: [], given: 0, left: 0, window: 0, ring: 0, turn: 0, last: [4, 11, 15, 16] }
+/// `edges` tells where the reads of the input end.
+fn unbrotli(input: [u8], move edges: Vec<u64>, fault: str) -> Stream {
+    let b = Brotli { input, at: 0, edge: 0, edges, next: 0, fault: fault.clone(), out: [], cuts: [], given: 0, left: 0, window: 0, ring: 0, turn: 0, last: [4, 11, 15, 16] }
     let wrong = try {
         b.run(input)?
         b.give()?

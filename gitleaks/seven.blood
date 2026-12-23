@@ -10,8 +10,6 @@ struct SevenZip {
     past: u64
     stream: Stream
     broken: str
-    /// How far it was read, and how far a buffer was ahead.
-    place: (u64, u64)
 }
 
 struct SevenEntry {
@@ -365,7 +363,7 @@ priv fn Cursor.header(mut c: Cursor, b: [u8], from: u64, to: u64) -> SevenZip fa
         j += 1
     }
     let Streams { groups, .. } = move s
-    SevenZip { entries, groups, open: .None, past: 0, stream: Stream {}, broken: "", place: (0, 0) }
+    SevenZip { entries, groups, open: .None, past: 0, stream: Stream {}, broken: "" }
 }
 
 priv fn Cursor.files(mut c: Cursor, b: [u8]) -> Vec<SevenFile> fails { Broken } {
@@ -457,12 +455,13 @@ priv const OUT_OF_BYTES: str = "lzma: error multi byte reading: EOF"
 priv const NO_PROGRESS: str = "multiple Read calls return no data or error"
 
 /// Unpack the group that a file is in, unless that was done last.
-fn SevenZip.load(mut z: SevenZip, text: [u8], group: u64) {
+fn SevenZip.load(mut z: SevenZip, text: [u8], group: u64, mut flow: Flow) {
     if z.open is .Some(g) && g == group { return }
     z.open = .Some(group)
     z.past = 0
-    z.place = (0, 0)
     z.unpack(text, group)
+    flow = std.mem.replace(mut z.stream.flow, Flow {})
+    flow.hold = z.stream.end.hold
 }
 
 /// Go on after `past` mistakes. Only LZMA can do that; the others say the same again.
@@ -485,7 +484,7 @@ priv fn SevenZip.unpack(mut z: SevenZip, text: [u8], group: u64) {
 }
 
 /// Where a file is in the unpacked group and how reading it ends, or why it can't be opened.
-fn SevenZip.find(mut z: SevenZip, i: u64) -> (u64, u64, End) fails { Broken } {
+fn SevenZip.find(z: SevenZip, i: u64, mut flow: Flow) -> (u64, u64, End) fails { Broken } {
     let e = z.entries[i]
     if !z.broken.is_empty() { fail Broken { reason: "sevenzip: read error: ${z.broken}" } }
     let s = z.stream
@@ -493,19 +492,14 @@ fn SevenZip.find(mut z: SevenZip, i: u64) -> (u64, u64, End) fails { Broken } {
     if e.at > there { fail Broken { reason: "sevenzip: read error: sevenzip: error seeking: ${if s.end.fault.is_empty() { "EOF" } else { s.end.fault }}" } }
     let len = s.text.len()
     let end = End { hold: s.end.hold }
-    if end.hold == .Buffer {
-        // What is in between is read as well, with reads of this size.
-        while z.place.0 < e.at {
-            let most = std.num.min(e.at - z.place.0, 8192)
-            if z.place.1 <= z.place.0 && most < 4096 { z.place.1 = std.num.min(z.place.0 + 4096, len) }
-            z.place.0 = if z.place.1 > z.place.0 { std.num.min(z.place.0 + most, z.place.1) } else { z.place.0 + most }
-        }
-        end.held = z.place.1
+    if end.hold != .None {
+        // What is in between is read as well.
+        flow.len = len
+        flow.go_to(e.at, SKIP_SIZE)
     }
     if e.size <= there - e.at {
         let to = e.at + e.size
         end.late = to == len && s.end.late && s.end.fault.is_empty()
-        end.after = len - to
         return (e.at, to, end)
     }
     if !s.end.fault.is_empty() {
@@ -642,7 +636,7 @@ priv fn Coder.unpack(c: Coder, text: [u8], sources: [Source], outs: [Stream], si
             if input.len() < 16 { fail Broken { reason: if input.is_empty() { "EOF" } else { "brotli: error reading frame: unexpected EOF" } } }
             let framed = std.bytes.load_u32_le(input, 0) == 0x184d_2a50 && std.bytes.load_u32_le(input, 4) == 8 && input[12..14] == b"BR"
             let from: u64 = if framed { 16 } else { 0 }
-            let s = unbrotli(input[from..input.len()], [if framed { 4080u64 } else { 16u64 }], 0, fault)
+            let s = unbrotli(input[from..input.len()], read_ends(Flow {}, [if framed { 4080u64 } else { 16u64 }], 0, input.len() - from, .None, BROTLI_INPUT), fault)
             s.blame(name)
             return s
         },
@@ -650,18 +644,23 @@ priv fn Coder.unpack(c: Coder, text: [u8], sources: [Source], outs: [Stream], si
         _ => {},
     }
     let s = Stream { text: input.to_vec(), cuts: if direct { [] } else { before_cuts(sources[0], outs) }, end: before }
+    // A step that gives what it gets keeps the way the one before it reads.
+    match sources[0] { .Archive { .. } => { s.end.hold = .Buffer }, .Step { i } => { s.flow = outs[i].flow.clone() } }
+    let hold = s.end.hold
     match name {
-        "copy" => if direct { s.end.hold = .Buffer },
+        "copy" => {},
         "delta" => {
             if c.properties.len() != 1 { fail Broken { reason: "delta: not enough properties" } }
             undelta(mut s.text, 0, c.properties[0].to_u64() + 1)
             if s.end.fault.is_empty() { s.end = End { again: NO_PROGRESS } }
+            s.end.hold = hold
             s.blame(name)
         },
         _ => {
             let f: Filter = match id { 0x1_0303_0103 => .X86, 0x1_0303_0205 => .PowerPc, 0x1_0303_0501 => .Arm, _ => .Sparc }
             let _ = unfilter(f, mut s.text, 0, s.text.len(), 0)
             s.cuts = []
+            s.flow = Flow {}
             // It wants all of a read before it gives any of it.
             s.end = if fault.is_empty() { End { again: NO_PROGRESS } } else { End { fault: "bra: error buffering: $fault", most: if s.text.is_empty() { 0 } else { s.text.len() - 1 } } }
             s.end.hold = if f == .X86 { .Bytes } else { .Words }
@@ -684,23 +683,18 @@ priv fn unpack_bcj2(text: [u8], sources: [Source], outs: [Stream]) -> Stream fai
     let (jumps, _) = view_source(text, sources[2], outs)
     let (range, _) = view_source(text, sources[3], outs)
     if range.len() < 5 { fail Broken { reason: if range.is_empty() { "EOF" } else { "bcj2: error reading initial state: unexpected EOF" } } }
-    let s = Stream { text: Vec.with_capacity(input.len()), cuts: [], end: End {} }
+    let s = Stream { text: Vec.with_capacity(input.len()), end: End { hold: .Jumps } }
     let code = range[0].to_u64() << 32 | std.bytes.load_u32_be(range, 1).to_u64()
     let width: u64 = 0xffff_ffff
     let (at, call, jump): (u64, u64, u64) = (5, 0, 0)
     let odds: Vec<u64> = Vec.filled(258, 1024u64)
     let written: u32 = 0
     let last: u8 = 0
-    let cut: u64 = 0
     for b in input {
         s.text.push(b)
         written += 1
         if b & 0xfe != 0xe8 && !(last == 15 && b & 0xf0 == 0x80) {
             last = b
-            if s.text.len() - cut == 65_536 {
-                cut = s.text.len()
-                s.cuts.push(cut)
-            }
             continue
         }
         let i: u64 = if b == 0xe8 { last.to_u64() } else if b == 0xe9 { 256 } else { 257 }
@@ -720,6 +714,7 @@ priv fn unpack_bcj2(text: [u8], sources: [Source], outs: [Stream]) -> Stream fai
             width <<= 8
         }
         last = b
+        let whole: u64 = 0
         if hit {
             let from = if b == 0xe8 { calls } else { jumps }
             let place = if b == 0xe8 { call } else { jump }
@@ -727,15 +722,15 @@ priv fn unpack_bcj2(text: [u8], sources: [Source], outs: [Stream]) -> Stream fai
                 let v = std.bytes.load_u32_be(from, place) - (written + 4)
                 for k in 0u32..4u32 { s.text.push((v >> (8 * k) & 255).to_u8()) }
                 last = (v >> 24).to_u8()
+                whole = 1
                 written += 4
                 if b == 0xe8 { call += 4 } else { jump += 4 }
             } else if from.len() > place {
-                s.end = End { fault: "bcj2: error reading uint32: unexpected EOF", most: cut }
+                s.end = End { fault: "bcj2: error reading uint32: unexpected EOF", most: s.text.len() - 1, hold: .Jumps }
                 break
             }
         }
-        cut = s.text.len()
-        s.cuts.push(cut)
+        s.flow.jumps.push(2 * s.text.len() + whole)
     }
     s
 }

@@ -3,7 +3,7 @@
 namespace gitleaks
 
 /// How much is read at once, and how many bytes one step of LZMA may need.
-priv const XZ_INPUT: u64 = 8192
+const XZ_INPUT: u64 = 8192
 priv const MOST_NEEDED: u64 = 21
 priv const XZ_MAX_REACH: u64 = 1 << 26
 
@@ -29,8 +29,9 @@ priv struct Unxz {
     blocks: Vec<(u64, u64)>
 }
 
-fn unxz(input: [u8], cuts: [u64], base: u64, source: End) -> Option<Stream> {
-    let x = Unxz { at: 0, edges: read_ends(input.len(), cuts, base, XZ_INPUT), next: 0, edge: 0, known: 0, short: false, closed: true, seen: 0, fault: source.fault.clone(), out: [], sure: std.u64.MAX, kind: 0, blocks: [] }
+/// `edges` tells where the reads of the input end.
+fn unxz(input: [u8], move edges: Vec<u64>, source: End) -> Option<Stream> {
+    let x = Unxz { at: 0, edges, next: 0, edge: 0, known: 0, short: false, closed: true, seen: 0, fault: source.fault.clone(), out: [], sure: std.u64.MAX, kind: 0, blocks: [] }
     try { x.head(input)? } catch { Broken { .. } => return .None }
     let wrong = try {
         while true {

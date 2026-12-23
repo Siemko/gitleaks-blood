@@ -69,8 +69,8 @@ pub struct Scanner {
     priv hits: Vec<(u32, u32)>
     /// For every active rule, where its words start.
     priv places: Vec<Vec<u32>>
-    /// How far the last stream was read, and how far its reader was ahead.
-    place: Option<(u64, u64)>
+    /// The 7z group that is being read. Only used where `End.hold` says so.
+    flow: Flow
 }
 
 /// A pattern in the form that does the work.
@@ -121,7 +121,7 @@ pub fn Detector.with_rules(move config: Config, move options: Options, rules: Ve
 pub fn Detector.scanner(d: Detector, level: Level) -> Scanner {
     let places: Vec<Vec<u32>> = []
     for _ in d.active { places.push([]) }
-    Scanner { logs: Logs.new(level), bytes: 0, tools: [], slots: Vec.filled(d.config.patterns, 0u32), hits: [], places, place: .None }
+    Scanner { logs: Logs.new(level), bytes: 0, tools: [], slots: Vec.filled(d.config.patterns, 0u32), hits: [], places, flow: Flow {} }
 }
 
 /// Whether there is no time left.

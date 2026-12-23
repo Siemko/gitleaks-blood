@@ -28,9 +28,11 @@ struct Tar {
     /// What is left of the current file, and the padding after it.
     left: u64
     pad: u64
+    /// Where the archive starts in what a `Flow` reads.
+    base: u64
 }
 
-fn Tar.new(text: [u8], move end: End) -> Tar { Tar { text, end, at: 0, left: 0, pad: 0 } }
+fn Tar.new(text: [u8], move end: End, base: u64) -> Tar { Tar { text, end, at: 0, left: 0, pad: 0, base } }
 
 /// Something is wrong with the archive, or it ended.
 priv enum TarStop { Bad, End }
@@ -48,15 +50,15 @@ priv struct TarHeader {
 @derive(Copy)
 priv struct Extent { from: i64, len: i64 }
 
-fn Tar.next(mut t: Tar) -> TarStep {
-    try { .Entry { entry: t.advance()? } } catch {
+fn Tar.next(mut t: Tar, mut flow: Flow) -> TarStep {
+    try { .Entry { entry: t.advance(mut flow)? } } catch {
         TarStop.Bad => .Broken,
         TarStop.End => .Done,
     }
 }
 
-/// Take `n` bytes. The end of the input is only fine when `clean` and nothing is there.
-priv fn Tar.take(mut t: Tar, n: u64, clean: bool) -> u64 fails { TarStop } {
+/// Take `n` bytes with reads of at most `step`. The end of the input is only fine when `clean` and nothing is there.
+priv fn Tar.take(mut t: Tar, mut flow: Flow, n: u64, step: u64, clean: bool) -> u64 fails { TarStop } {
     let at = t.at
     let there = t.text.len() - at
     if there < n {
@@ -65,31 +67,32 @@ priv fn Tar.take(mut t: Tar, n: u64, clean: bool) -> u64 fails { TarStop } {
         fail TarStop.Bad
     }
     t.at += n
+    if t.end.hold != .None { flow.go_to(t.base + t.at, step) }
     at
 }
 
-priv fn Tar.advance(mut t: Tar) -> TarEntry fails { TarStop } {
+priv fn Tar.advance(mut t: Tar, mut flow: Flow) -> TarEntry fails { TarStop } {
     let pax: Vec<(Vec<u8>, Vec<u8>)> = []
     let long_name: Vec<u8> = []
     while true {
-        let _ = t.take(t.left, false)?
+        let _ = t.take(mut flow, t.left, SKIP_SIZE, false)?
         t.left = 0
         // An archive may end in the padding.
         if t.text.len() - t.at < t.pad && t.end.fault.is_empty() { fail TarStop.End }
-        let _ = t.take(t.pad, false)?
-        let h = t.header()?
+        let _ = t.take(mut flow, t.pad, TAR_BLOCK, false)?
+        let h = t.header(mut flow)?
         t.start_file(h)?
         match h.kind {
-            'x' => { pax = parse_pax(t.special()?)? },
-            'g' => { let _ = parse_pax(t.special()?)? },
-            'L' => { long_name = until_nul(t.special()?).to_vec() },
-            'K' => { let _ = t.special()? },
+            'x' => { pax = parse_pax(t.special(mut flow)?)? },
+            'g' => { let _ = parse_pax(t.special(mut flow)?)? },
+            'L' => { long_name = until_nul(t.special(mut flow)?).to_vec() },
+            'K' => { let _ = t.special(mut flow)? },
             _ => {
                 merge_pax(mut h, move pax)?
                 if !long_name.is_empty() { h.name = move long_name }
                 if h.kind == 0 { h.kind = if h.name.len() > 0 && h.name[h.name.len() - 1] == '/' { '5' } else { '0' } }
                 t.start_file(h)?
-                return t.entry(move h)?
+                return t.entry(mut flow, move h)?
             },
         }
     }
@@ -106,19 +109,32 @@ priv fn Tar.start_file(mut t: Tar, h: TarHeader) fails { TarStop } {
 priv fn has_no_text(kind: u8) -> bool { kind >= '1' && kind <= '6' }
 
 /// All of a file that only tells about the next one.
-priv fn Tar.special(mut t: Tar) -> [u8] fails { TarStop } {
+priv fn Tar.special(mut t: Tar, mut flow: Flow) -> [u8] fails { TarStop } {
     let len = std.num.min(t.left, MAX_SPECIAL + 1)
-    let at = t.take(len, false)?
+    let at = t.at
+    // Go makes its buffer larger bit by bit, and reads as much as fits.
+    let room: u64 = 0
+    while t.at - at < len {
+        room = if room == 0 { 512 } else { go_capacity(room + (room + 768) / 4) }
+        let n = std.num.min(at + room, at + len) - t.at
+        let _ = t.take(mut flow, n, n, false)?
+    }
     t.left -= len
     if len > MAX_SPECIAL { fail TarStop.Bad }
     t.text[at..at + len]
 }
 
-priv fn Tar.header(mut t: Tar) -> TarHeader fails { TarStop } {
-    let block = t.take(TAR_BLOCK, true)?
+/// The sizes of memory that Go gives out for a buffer that grows from 512 bytes.
+priv fn go_capacity(n: u64) -> u64 {
+    for size in [896u64, 1408, 2048, 3072, 4096, 5376, 6912, 9472, 12_288, 16_384, 21_760, 28_672] { if n <= size { return size } }
+    (n + 8191) / 8192 * 8192
+}
+
+priv fn Tar.header(mut t: Tar, mut flow: Flow) -> TarHeader fails { TarStop } {
+    let block = t.take(mut flow, TAR_BLOCK, TAR_BLOCK, true)?
     let b = t.text[block..block + TAR_BLOCK]
     if is_zero(b) {
-        let second = t.take(TAR_BLOCK, true)?
+        let second = t.take(mut flow, TAR_BLOCK, TAR_BLOCK, true)?
         if is_zero(t.text[second..second + TAR_BLOCK]) { fail TarStop.End }
         fail TarStop.Bad
     }
@@ -298,9 +314,9 @@ priv fn merge_pax(mut h: TarHeader, move pax: Vec<(Vec<u8>, Vec<u8>)>) fails { T
     if !name.is_empty() { h.name = move name }
 }
 
-priv fn Tar.entry(mut t: Tar, move h: TarHeader) -> TarEntry fails { TarStop } {
+priv fn Tar.entry(mut t: Tar, mut flow: Flow, move h: TarHeader) -> TarEntry fails { TarStop } {
     let folder = h.kind == '5' || h.mode.to_u64() & 0xffff_f000 == 0o40000
-    let spans: Option<Vec<Extent>> = if h.kind == 'S' { .Some(t.old_spans(mut h)?) } else { t.pax_spans(mut h)? }
+    let spans: Option<Vec<Extent>> = if h.kind == 'S' { .Some(t.old_spans(mut flow, mut h)?) } else { t.pax_spans(mut flow, mut h)? }
     if spans is .Some(list) {
         if has_no_text(h.kind) || !are_fine(list, h.size) { fail TarStop.Bad }
         let to = std.num.min(t.at + t.left, t.text.len())
@@ -312,12 +328,13 @@ priv fn Tar.entry(mut t: Tar, move h: TarHeader) -> TarEntry fails { TarStop } {
     if to - t.at < t.left { end = End { fault: cut_short(t.end.fault), late: t.end.late, again: if t.end.fault.is_empty() { "" } else { t.end.again.clone() } } } else if to == t.text.len() && t.end.late { end = t.end.clone() }
     if end.fault.is_empty() { end.late = true }
     end.gulp = t.end.gulp
+    end.hold = t.end.hold
     if t.end.sure < std.u64.MAX { end.sure = std.num.max(t.end.sure, t.at) - t.at }
     TarEntry { name: h.name, folder, from: t.at, to, end, filled: .None }
 }
 
 /// The parts of a sparse file that aren't holes, in the old format of GNU tar.
-priv fn Tar.old_spans(mut t: Tar, mut h: TarHeader) -> Vec<Extent> fails { TarStop } {
+priv fn Tar.old_spans(mut t: Tar, mut flow: Flow, mut h: TarHeader) -> Vec<Extent> fails { TarStop } {
     let b = t.text[h.block..h.block + TAR_BLOCK]
     if !(tar_format(b) is .Gnu) { fail TarStop.Bad }
     h.size = tar_number(b[483..495])?
@@ -330,14 +347,14 @@ priv fn Tar.old_spans(mut t: Tar, mut h: TarHeader) -> Vec<Extent> fails { TarSt
             out.push(Extent { from: tar_number(t.text[e..e + 12])?, len: tar_number(t.text[e + 12..e + 24])? })
         }
         if t.text[at + count * 24] == 0 { break }
-        at = t.take(TAR_BLOCK, false)?
+        at = t.take(mut flow, TAR_BLOCK, TAR_BLOCK, false)?
         count = 21
     }
     out
 }
 
 /// The same for the newer formats, which are in the PAX headers.
-priv fn Tar.pax_spans(mut t: Tar, mut h: TarHeader) -> Option<Vec<Extent>> fails { TarStop } {
+priv fn Tar.pax_spans(mut t: Tar, mut flow: Flow, mut h: TarHeader) -> Option<Vec<Extent>> fails { TarStop } {
     let major = h.get(b"GNU.sparse.major")
     let minor = h.get(b"GNU.sparse.minor")
     let newest = same(major, b"1") && same(minor, b"0")
@@ -358,7 +375,7 @@ priv fn Tar.pax_spans(mut t: Tar, mut h: TarHeader) -> Option<Vec<Extent>> fails
         let line = from
         while lines < want {
             if t.at - from >= MAX_SPECIAL || t.left < TAR_BLOCK { fail TarStop.Bad }
-            let _ = t.take(TAR_BLOCK, false)?
+            let _ = t.take(mut flow, TAR_BLOCK, TAR_BLOCK, false)?
             t.left -= TAR_BLOCK
             while lines < want {
                 let stop = std.bytes.find_byte(t.text, line, t.at, '\n')

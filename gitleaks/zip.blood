@@ -157,7 +157,7 @@ fn ZipEntry.open(e: ZipEntry, text: [u8]) -> Stream fails { Broken } {
         },
         12 => { s = bunzip2(input, "") },
         93 => { s = unzstd(input, "") },
-        95 => { s = unxz(input, [], 0, End {}) ?? fail Broken { reason: "xz: invalid header magic bytes" } },
+        95 => { s = unxz(input, read_ends(Flow {}, [], 0, input.len(), .None, XZ_INPUT), End {}) ?? fail Broken { reason: "xz: invalid header magic bytes" } },
         _ => fail Broken { reason: "zip: unsupported compression algorithm" },
     }
     let len = s.text.len()
