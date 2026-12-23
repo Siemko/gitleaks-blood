@@ -87,6 +87,7 @@ pub fn Detector.scan_path(d: Detector, root: [u8], level: Level) -> Scan needs {
     let count = if begin.is_empty() { 0 } else { std.num.max(std.os.cpu_count(), 1) }
     board.add(move begin)
     let watchers: u64 = if d.options.deadline > 0 && count > 0 { 1 } else { 0 }
+    d.look_at_clock()
     let results = std.tasks.run_workers<(Vec<Outcome>, u64)>(count + watchers, |i: u64| -> (Vec<Outcome>, u64) {
         if i < count { d.work(board, level) } else {
             d.watch(board.done)
@@ -411,8 +412,7 @@ pub fn Detector.scan_stdin(d: Detector, level: Level) -> Scan needs { std.os.Lib
     let all: [u8] = text[0..len]
     let done = std.sync.WaitFlag.new()
     let watchers: u64 = if d.options.deadline > 0 { 1 } else { 0 }
-    // The watcher comes first, so that nothing is scanned when the time is over already.
-    if watchers > 0 && std.sys.Clock.now() >= d.options.deadline { d.expired.store(true, .Relaxed) }
+    d.look_at_clock()
     let results = std.tasks.run_workers<(Vec<Finding>, Vec<Log>, u64)>(1 + watchers, |i: u64| -> (Vec<Finding>, Vec<Log>, u64) {
         if i > 0 {
             d.watch(done)
@@ -459,6 +459,10 @@ fn Detector.scan_stream(d: Detector, mut s: Scanner, text: [u8], cuts: [u64], ba
             reads.len = text.len()
             if !fault.is_empty() && at + chunk > text.len() { reads.len = std.num.min(reads.len, std.num.max(at, end.sure)) }
             ahead = reads.stop(at, chunk)
+            if end.gulp == PIPE_SIZE && std.os.target() == .Linux {
+                // A pipe there holds 16 pages, and the first one may be used up in part.
+                ahead = std.num.min(ahead, (base + at) / 4096 * 4096 + PIPE_SIZE - base)
+            }
             if text.len() > end.most { reads.len = if ahead > end.most { at } else { last_read(cuts, base, text.len(), end, ahead) } }
             if at == reads.len {
                 s.place = .Some((base + at, reads.held))

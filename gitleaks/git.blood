@@ -2,7 +2,7 @@
 namespace gitleaks
 
 /// The original reads what `git` prints through a pipe, which holds no more than this.
-priv const PIPE_SIZE: u64 = 65_536
+const PIPE_SIZE: u64 = 65_536
 
 /// Which changes to look at.
 pub enum GitScope {
@@ -165,6 +165,7 @@ pub fn Detector.scan_git(d: Detector, source: [u8], scope: GitScope, move logs: 
             single: !revisions, has_commits,
         }
         let watchers: u64 = if d.options.deadline > 0 { 1 } else { 0 }
+        d.look_at_clock()
         let results = std.tasks.run_workers<(Vec<GitOutcome>, u64)>(cores + watchers, |i: u64| -> (Vec<GitOutcome>, u64) {
             if i < cores { d.work_on_git(board, level) } else {
                 d.watch(board.done)

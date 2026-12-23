@@ -134,6 +134,11 @@ fn Detector.time_left(d: Detector) -> u64 needs { std.sys.Clock } {
     if now < d.options.deadline { d.options.deadline - now } else { 1 }
 }
 
+/// See to it that nothing is scanned when the time is over before the start.
+fn Detector.look_at_clock(d: Detector) needs { std.sys.Clock } {
+    if d.options.deadline > 0 && std.sys.Clock.now() >= d.options.deadline { d.expired.store(true, .Relaxed) }
+}
+
 /// Wait until the work is done or the time is over.
 fn Detector.watch(d: Detector, done: std.sync.WaitFlag) needs { std.sys.Clock } {
     while !done.is_set() {
