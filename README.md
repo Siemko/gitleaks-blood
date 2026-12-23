@@ -8,8 +8,8 @@ you can swap the binary. It is much faster:
 
 | Scan | original | Blood |
 |---|---|---|
-| Kubernetes, 26,237 files | 6.2 s | 0.22 s |
-| One small file | 180 ms | 2.8 ms |
+| Kubernetes, 26,237 files | 6.1 s | 0.21 s |
+| One small file | 180 ms | 2.7 ms |
 
 It also reads `.env.schema` files, with a port of the parser of [varlock](https://github.com/dmno-dev/varlock).
 
@@ -137,10 +137,10 @@ Medians of 10 runs on an Apple M5 Pro, against the released binary of gitleaks 8
 
 | Scan | original | Blood | | original CPU | Blood CPU |
 |---|---|---|---|---|---|
-| Kubernetes 1.32.0, 26,237 files | 6,239 ms | 223 ms | 28x | 81.1 s | 3.0 s |
-| Source of gitleaks | 294 ms | 10.1 ms | 29x | 454 ms | 26 ms |
-| One small file | 180 ms | 2.8 ms | 64x | 187 ms | 3 ms |
-| Git history of gitleaks | 492 ms | 177 ms | 3x | 1.6 s | 1.2 s |
+| Kubernetes 1.32.0, 26,237 files | 6,068 ms | 206 ms | 30x | 79.0 s | 2.8 s |
+| Source of gitleaks | 289 ms | 9.8 ms | 29x | 448 ms | 26 ms |
+| One small file | 180 ms | 2.7 ms | 67x | 186 ms | 3 ms |
+| Git history of gitleaks | 489 ms | 169 ms | 3x | 1.6 s | 1.2 s |
 
 A gitleaks built from source, with Go's `regexp`, can be much slower still: 4.4 GB of projects took it 141 s, and this
 one 1.3 s. A history scan mostly waits for git.
