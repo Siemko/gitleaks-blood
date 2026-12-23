@@ -1,0 +1,3 @@
+Workspace {
+    members: ["goregexp", "gitleaks", "cli", "compare/regexp"]
+}

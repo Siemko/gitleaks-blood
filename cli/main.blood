@@ -1,0 +1,305 @@
+/// The `gitleaks` program: reads the command line, asks the library and prints.
+namespace gitleaks_cli
+
+pub fn main() {
+    provide { std.sys.Host, std.os.Libc, gitleaks.FileSys, std.tasks.PoolTasks } {
+        let code = run_program()
+        if code != 0 { std.sys.Process.exit(code) }
+    }
+}
+
+priv fn run_program() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, gitleaks.FileSys } {
+    // A closed pipe ends the program quietly.
+    std.sys.Process.ignore_sigpipe()
+    let args: Vec<Vec<u8>> = [a.view_of().to_vec() for a in std.os.args_bytes()]
+    let console = Console { level: .Info, color: !is_filled("NO_COLOR") }
+    try {
+        let command = find_command(mut args)?
+        run(parse(command, args)?, mut console)?
+        0
+    } catch {
+        Misuse { command, message } => {
+            let unknown = message.starts_with("unknown command") && command == "gitleaks"
+            write_quietly(2, "Error: $message\n${if unknown { "Run 'gitleaks --help' for usage.\n" } else { "${usage(command)}\n" }}")
+            // Commands that can't be executed get their own code.
+            if message.contains("unknown flag") { return 126 }
+            console.fatal(message, "").code
+        },
+        Quit { code } => code,
+    }
+}
+
+priv fn run(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, gitleaks.FileSys } fails { Misuse, Quit } {
+    if m.has("help") { return print_help(m.command) }
+    if m.has("version") { return write_quietly(1, "gitleaks version ${gitleaks.VERSION}\n") }
+    if m.command == "gitleaks" || m.command == "gitleaks completion" { return print_help(m.command) }
+
+    let asked = m.text("log-level")
+    match std.text.lower(asked) {
+        "trace" => console.level = .Trace,
+        "debug" => console.level = .Debug,
+        "info" => {},
+        "warn" => console.level = .Warn,
+        "err" | "error" => console.level = .Error,
+        "fatal" => console.level = .Fatal,
+        _ => console.say(.Warn, "unknown log level: $asked"),
+    }
+    if m.command.starts_with("gitleaks completion ") && !m.args.is_empty() {
+        fail m.misuse("unknown command ${gitleaks.quoted(m.args[0])} for \"${m.command}\"")
+    }
+    if m.command == "gitleaks git" && m.args.len() > 1 { fail m.misuse("accepts at most 1 arg(s), received ${m.args.len()}") }
+
+    match m.command {
+        "gitleaks help" => {
+            let command = "gitleaks"
+            for typed in m.args {
+                let .Some(next) = subcommand(command, typed) else { break }
+                command = next
+            }
+            if command == "gitleaks" && !m.args.is_empty() {
+                let topics = ["`${std.text.from_utf8_lossy(a)}`" for a in m.args]
+                return write_quietly(2, "Unknown help topic [${std.text.join(topics, " ")}]\n$ROOT_USAGE")
+            }
+            print_help(command)
+        },
+        "gitleaks version" => write_quietly(1, "${gitleaks.VERSION}\n"),
+        _ => scan(m, mut console)?,
+    }
+}
+
+priv fn print_help(command: str) needs { std.os.Libc } { write_quietly(1, "${about(command)}\n\n${usage(command)}") }
+
+priv const BANNER: str = "\n    ○\n    │╲\n    │ ○\n    ○ ░\n    ░    gitleaks\n\n"
+
+priv fn scan(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, gitleaks.FileSys } fails { Quit } {
+    let start = std.sys.Clock.now()
+    let source: Vec<u8> = b".".to_vec()
+    if m.command == "gitleaks detect" || m.command == "gitleaks protect" { source = m.bytes("source") } else if m.command != "gitleaks stdin" && m.args.len() == 1 && !m.args[0].is_empty() {
+        source = m.args[0].clone()
+    }
+    let config = load_config(m, source, console)?
+    let base: Vec<u8> = if m.command == "gitleaks stdin" { [] } else { source.clone() }
+    let detector = make_detector(m, move config, base, mut console)?
+    let report = Report.plan(m, console)?
+
+    let level = console.level
+    let result = if m.command == "gitleaks stdin" || (m.command == "gitleaks detect" && m.has("pipe") && !m.has("no-git")) {
+        try { detector.scan_stdin(level)? } catch {
+            std.os.Errno { code } => fail console.fatal("failed scan input from stdin", "read /dev/stdin: ${gitleaks.go_errno(code)}"),
+        }
+    } else { detector.scan_path(source, level) }
+    console.flush(mut result.logs)
+
+    if m.has("verbose") {
+        let out = std.bytes.Bytes.new()
+        let colors = palette()
+        for f in result.findings { push_finding(mut out, f, m.has("no-color"), colors) }
+        write_quietly(1, out.view_of())
+    }
+    let took = std.sys.Clock.now() - start
+    console.say(.Info, "scanned ~${result.bytes} bytes (${size_text(result.bytes)}) in ${duration_text(took)}")
+    if result.findings.is_empty() { console.say(.Info, "no leaks found") } else { console.say(.Warn, "leaks found: ${result.findings.len()}") }
+    report.write(result.findings, detector.config, console)?
+    if !result.findings.is_empty() { fail Quit { code: (m.int("exit-code") & 255).to_u8() } }
+}
+
+/// Find the config: the option, two variables, the folder to scan, or else the built-in one.
+priv fn load_config(m: Matches, source: [u8], console: Console) -> gitleaks.Config needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, gitleaks.FileSys } fails { Quit } {
+    if !m.has("no-banner") { write_quietly(2, BANNER) }
+    console.say(.Debug, "using stdlib regex engine")
+    let logs = gitleaks.Logs.new(console.level)
+    defer console.flush(mut logs)
+    let path = m.text("config")
+    if !path.is_empty() { console.say(.Debug, "using gitleaks config $path from `--config`") } else {
+        path = env_text("GITLEAKS_CONFIG")
+        if !path.is_empty() { console.say(.Debug, "using gitleaks config from GITLEAKS_CONFIG env var: $path") }
+    }
+    let content = env_text("GITLEAKS_CONFIG_TOML")
+    if path.is_empty() && !content.is_empty() {
+        try { gitleaks.check_toml(content)? } catch {
+            gitleaks.BadConfig { message } => {
+                let fields: Vec<(str, gitleaks.Field)> = [("error", gitleaks.Field.Text { text: message }), ("content", gitleaks.Field.Text { text: content.clone() })]
+                console.print(gitleaks.Log { level: .Fatal, message: "unable to load gitleaks config from GITLEAKS_CONFIG_TOML env var", fields })
+                fail Quit { code: 1 }
+            },
+        }
+        if console.level <= .Debug {
+            console.print(gitleaks.Log {
+                level: .Debug, message: "using gitleaks config from GITLEAKS_CONFIG_TOML env var content",
+                fields: [("content", gitleaks.Field.Text { text: content.clone() })],
+            })
+        }
+        return try { gitleaks.Config.parse(content, "", mut logs)? } catch {
+            gitleaks.BadConfig { message } => {
+                console.flush(mut logs)
+                fail console.fatal("Failed to load config", message)
+            },
+        }
+    }
+    if path.is_empty() {
+        let shown = std.text.from_utf8_lossy(source)
+        let own = gitleaks.join_path(source, b".gitleaks.toml")
+        let own_text = std.text.from_utf8_lossy(own)
+        let state = std.os.stat_bytes(source) catch {
+            std.os.Errno { code } => fail console.fatal("stat $shown: ${gitleaks.go_errno(code)}", ""),
+        }
+        let fallback = false
+        if !gitleaks.is_folder(state) {
+            console.say(.Debug, "unable to load gitleaks config from $own_text since --source=$shown is a file, using default config")
+            fallback = true
+        } else if !gitleaks.exists(own) {
+            console.say(.Debug, "no gitleaks config found in path $own_text, using default gitleaks config")
+            fallback = true
+        }
+        if fallback {
+            return try { gitleaks.Config.default(mut logs)? } catch {
+                gitleaks.BadConfig { message } => fail console.fatal("Failed to load config", message),
+            }
+        }
+        console.say(.Debug, "using existing gitleaks config $own_text from `(--source)/.gitleaks.toml`")
+        // gitleaks would also take this one, and before the other.
+        let folder = gitleaks.absolute_path(source)
+        path = std.text.from_utf8_lossy(gitleaks.join_path(folder, b".gitleaks.json"))
+        if !gitleaks.is_file(std.bytes.of_str(path)) { path = std.text.from_utf8_lossy(gitleaks.join_path(folder, b".gitleaks.toml")) }
+        if !gitleaks.is_file(std.bytes.of_str(path)) {
+            fail console.fatal("unable to load gitleaks config, err: Config File \".gitleaks\" Not Found in \"[${std.text.from_utf8_lossy(folder)}]\"", "")
+        }
+    }
+    let text = try {
+        let text = gitleaks.read_config(path)?
+        gitleaks.check_toml(text)?
+        text
+    } catch { gitleaks.BadConfig { message } => fail console.fatal("unable to load gitleaks config, err: $message", "") }
+    try { gitleaks.Config.parse(text, path, mut logs)? } catch {
+        gitleaks.BadConfig { message } => {
+            console.flush(mut logs)
+            fail console.fatal("Failed to load config", message)
+        },
+    }
+}
+
+priv fn make_detector(m: Matches, move config: gitleaks.Config, source: [u8], mut console: Console) -> gitleaks.Detector needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, gitleaks.FileSys } fails { Quit } {
+    if m.has("no-color") { console.color = false }
+    config.path = m.text("config")
+    if config.path.is_empty() { config.path = std.text.from_utf8_lossy(gitleaks.join_path(source, b".gitleaks.toml")) }
+    let options = gitleaks.Options {
+        max_decode_depth: m.int("max-decode-depth"), max_archive_depth: m.int("max-archive-depth"), max_target_megabytes: m.int("max-target-megabytes"),
+        follow_symlinks: m.has("follow-symlinks"), ignore_gitleaks_allow: m.has("ignore-gitleaks-allow"), redact: m.int("redact").to_u64(),
+    }
+    let wanted = m.lists.lookup("enable-rule") ?? []
+    let missing: Option<str> = .None
+    let picked: Vec<u64> = []
+    for name in wanted {
+        if config.places.lookup(name) is .Some(at) {
+            if !picked.contains(at) { picked.push(at) }
+        } else if missing is .None { missing = .Some(name.clone()) }
+    }
+    let d = if picked.is_empty() { gitleaks.Detector.new(move config, options) } else { gitleaks.Detector.with_rules(move config, options, picked) }
+
+    let logs = gitleaks.Logs.new(console.level)
+    let typed = m.bytes("gitleaks-ignore-path")
+    for path in [typed.clone(), gitleaks.join_path(typed, b".gitleaksignore"), gitleaks.join_path(source, b".gitleaksignore")] {
+        if !gitleaks.is_file(path) { continue }
+        logs.say(.Debug, "found .gitleaksignore file", [("path", gitleaks.Field.Text { text: std.text.from_utf8_lossy(path) })])
+        try { d.ignore(gitleaks.read_file(path)?, mut logs) } catch {
+            std.os.Errno { code } => {
+                console.flush(mut logs)
+                fail console.fatal("could not call AddGitleaksIgnore", "open ${std.text.from_utf8_lossy(path)}: ${gitleaks.go_errno(code)}")
+            },
+        }
+    }
+    console.flush(mut logs)
+
+    let baseline = m.bytes("baseline-path")
+    if !baseline.is_empty() {
+        let shown = std.text.from_utf8_lossy(baseline)
+        let problem = try {
+            let known = gitleaks.read_report(gitleaks.read_file(baseline)?)
+            let bad = known is .None
+            if !bad {
+                d.baseline = known
+                d.baseline_path = std.text.from_utf8_lossy(gitleaks.relative_path(gitleaks.absolute_path(source), gitleaks.absolute_path(baseline)))
+            }
+            if bad { "the format of the file $shown is not supported" } else { "" }
+        } catch { std.os.Errno { .. } => "could not open $shown" }
+        if !problem.is_empty() { console.say(.Error, "Could not load baseline. The path must point of a gitleaks report generated using the default format: $problem") }
+    }
+    if !wanted.is_empty() { console.say(.Info, "Overriding enabled rules: ${std.text.join(wanted, ", ")}") }
+    if missing is .Some(name) { fail console.fatal("Requested rule $name not found in rules", "") }
+    d
+}
+
+/// Where to write a report, and which.
+pub struct Report {
+    path: Vec<u8>
+    format: str
+}
+
+pub fn Report.plan(m: Matches, console: Console) -> Report needs { std.os.Libc, std.sys.Clock } fails { Quit } {
+    let path = m.bytes("report-path")
+    if path.is_empty() { return Report { path, format: "" } }
+    let shown = std.text.from_utf8_lossy(path)
+    if shown != "-" {
+        // See now whether it can be written, not after the scan.
+        let problem = try {
+            std.os.close_quiet(create_file(path)?)
+            0
+        } catch { std.os.Errno { code } => code }
+        if problem != 0 { fail console.fatal("Report path is not writable: $shown", "open $shown: ${gitleaks.go_errno(problem)}") }
+        std.os.unlink_bytes_quiet(path)
+    }
+    let typed = m.text("report-format")
+    let template = m.text("report-template")
+    if typed.is_empty() {
+        let ext = std.text.lower(extension(shown))
+        typed = match ext {
+            ".csv" => "csv",
+            ".json" => "json",
+            ".sarif" => "sarif",
+            _ => fail console.fatal("Unknown report format: ", ""),
+        }
+        console.say(.Debug, "No report format specified, inferred \"$typed\" from \"$ext\"")
+    }
+    let format = std.text.lower(typed).trim()
+    match format {
+        "csv" | "json" | "junit" | "sarif" => {},
+        "template" => fail console.fatal("Invalid report template", if template.is_empty() { "template path cannot be empty" } else { "templates are not supported yet" }),
+        _ => fail console.fatal("unknown report format $typed", ""),
+    }
+    if !template.is_empty() && typed != "template" { fail console.fatal("Report format must be 'template' if --report-template is specified", "") }
+    Report { path, format }
+}
+
+/// What follows the last dot of the last part of a path, with the dot.
+priv fn extension(path: str) -> str {
+    let b = std.bytes.of_str(path)
+    let at = b.len()
+    while at > 0 && b[at - 1] != '/' {
+        at -= 1
+        if b[at] == '.' { return path[at..b.len()].clone() }
+    }
+    ""
+}
+
+priv fn create_file(path: [u8]) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.open_bytes(path, std.os.O_RDWR | std.os.O_CREAT | std.os.O_TRUNC | std.os.O_CLOEXEC, 0o666)?
+}
+
+pub fn Report.write(r: Report, findings: Vec<gitleaks.Finding>, config: gitleaks.Config, console: Console) needs { std.os.Libc, std.sys.Clock } fails { Quit } {
+    if r.format.is_empty() { return }
+    let out = match r.format {
+        "csv" => gitleaks.csv_report(findings),
+        "junit" => gitleaks.junit_report(findings),
+        "sarif" => gitleaks.sarif_report(findings, config),
+        _ => gitleaks.json_report(findings),
+    }
+    let shown = std.text.from_utf8_lossy(r.path)
+    if shown == "-" { return write_quietly(1, out.view_of()) }
+    try {
+        let fd = create_file(r.path)?
+        defer std.os.close_quiet(move fd)
+        std.os.write_all(fd, out.view_of())?
+    } catch {
+        std.os.Errno { code } => fail console.fatal("failed to write report", "open $shown: ${gitleaks.go_errno(code)}"),
+    }
+}

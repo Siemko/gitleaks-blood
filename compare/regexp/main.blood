@@ -1,0 +1,56 @@
+namespace regexp_check
+
+priv fn unhex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let digit = "0123456789abcdef"
+    for i in 0..text.len() / 2 {
+        let high = digit.find(text[2 * i..2 * i + 1]) ?? 0
+        let low = digit.find(text[2 * i + 1..2 * i + 2]) ?? 0
+        out.push((high * 16 + low).to_u8())
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let bad: u64 = 0
+    let count: u64 = 0
+    for line in std.sys.Fs.read_text(std.sys.Env.arg(0) ?? "cases.tsv")?.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        let pattern = std.text.from_utf8_lossy(unhex(parts[0]))
+        let want = std.text.from_utf8_lossy(unhex(parts[2]))
+        let raw = unhex(parts[1])
+        let text = goregexp.readable(raw) ?? raw.clone()
+        let message = ""
+        let all: Vec<str> = []
+        let groups: Vec<str> = []
+        let made = try goregexp.Regexp.compile(pattern)
+        match made {
+            .Err(e) => { message = e.message() },
+            .Ok(r) => {
+                let c = goregexp.Cache.new(r)
+                for (a, b) in r.find_all(mut c, text) {
+                    all.push("$a")
+                    all.push("$b")
+                }
+                for g in r.groups_in(mut c, text) {
+                    if g is .Some((a, b)) {
+                        groups.push("$a")
+                        groups.push("$b")
+                    } else {
+                        groups.push("-1")
+                        groups.push("-1")
+                    }
+                }
+            },
+        }
+        count += 1
+        if message != want || std.text.join(all, ",") != parts[3] || std.text.join(groups, ",") != parts[4] {
+            bad += 1
+            if bad <= 12 {
+                std.sys.Stdio.write_out("pattern $pattern\n  text ${parts[1]}\n  want $want|${parts[3]}|${parts[4]}\n  got  $message|${std.text.join(all, ",")}|${std.text.join(groups, ",")}\n")?
+            }
+        }
+    }
+    std.sys.Stdio.write_out("$count cases, $bad differ\n")?
+}

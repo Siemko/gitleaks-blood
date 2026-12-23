@@ -1,0 +1,104 @@
+/// Finds all keywords of all rules in one pass.
+namespace gitleaks
+
+/// Steps through text one byte at a time, whatever the case of its ASCII letters.
+struct Words {
+    classes: Vec<u8>
+    /// `next[(state << shift) + class]`, with every fallback already followed.
+    next: Vec<u32>
+    shift: u32
+    /// States from here on have a word that ends there.
+    first_end: u32
+    /// The words that end in the states from `first_end`, longest first.
+    ends: Vec<Vec<u32>>
+    lens: Vec<u32>
+}
+
+/// `list` must be lowercase.
+fn Words.new(list: Vec<str>) -> Words {
+    let classes: Vec<u8> = Vec.filled(256, 0u8)
+    let width: u64 = 1
+    for word in list {
+        for b in std.bytes.of_str(word) {
+            if classes[b.to_u64()] == 0 {
+                classes[b.to_u64()] = width.to_u8()
+                width += 1
+            }
+        }
+    }
+    for b in 65..91u64 { classes[b] = classes[b + 32] }
+    let shift: u32 = 0
+    while (1u64 << shift.to_u64()) < width { shift += 1 }
+    let row = 1u64 << shift.to_u64()
+
+    let next: Vec<u32> = Vec.filled(row, 0u32)
+    let found: Vec<Vec<u32>> = [[]]
+    for number in 0..list.len() {
+        let s: u64 = 0
+        for b in std.bytes.of_str(list[number]) {
+            let slot = s * row + classes[b.to_u64()].to_u64()
+            if next[slot] == 0 {
+                next[slot] = found.len().to_u32()
+                found.push([])
+                for _ in 0..row { next.push(0) }
+            }
+            s = next[slot].to_u64()
+        }
+        found[s].push(number.to_u32())
+    }
+
+    let fallback: Vec<u32> = Vec.filled(found.len(), 0u32)
+    let queue: Vec<u32> = [next[c] for c in 1..row if next[c] != 0]
+    let i: u64 = 0
+    while i < queue.len() {
+        let s = queue[i].to_u64()
+        i += 1
+        let f = fallback[s].to_u64()
+        for word in found[f].clone() { found[s].push(word) }
+        for c in 0..row {
+            let to = next[s * row + c]
+            if to == 0 { next[s * row + c] = next[f * row + c] } else {
+                fallback[to.to_u64()] = next[f * row + c]
+                queue.push(to)
+            }
+        }
+    }
+
+    // Number the states so that those with a word come last.
+    let place: Vec<u32> = Vec.filled(found.len(), 0u32)
+    let count: u32 = 0
+    for s in 0..found.len() {
+        if found[s].is_empty() {
+            place[s] = count
+            count += 1
+        }
+    }
+    let first_end = count
+    let ends: Vec<Vec<u32>> = []
+    for s in 0..found.len() {
+        if !found[s].is_empty() {
+            place[s] = count
+            count += 1
+            ends.push(found[s].clone())
+        }
+    }
+    let moved: Vec<u32> = Vec.filled(next.len(), 0u32)
+    for s in 0..found.len() {
+        for c in 0..row { moved[(place[s].to_u64() << shift.to_u64()) + c] = place[next[s * row + c].to_u64()] }
+    }
+    Words { classes, next: moved, shift, first_end, ends, lens: [w.len().to_u32() for w in list] }
+}
+
+/// Add every word in `text` to `out`, as its number and where it starts.
+fn Words.find(w: Words, text: [u8], mut out: Vec<(u32, u32)>) {
+    let next: [u32] = w.next
+    let classes: [u8] = w.classes
+    let shift = w.shift.to_u64()
+    let s: u32 = 0
+    for i in 0..text.len() {
+        s = next[(s.to_u64() << shift) + classes[text[i].to_u64()].to_u64()]
+        if s >= w.first_end {
+            for word in w.ends[(s - w.first_end).to_u64()] { out.push((word, i.to_u32() + 1 - w.lens[word.to_u64()])) }
+        }
+    }
+}

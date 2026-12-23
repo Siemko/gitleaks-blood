@@ -1,0 +1,399 @@
+/// The command line, read the way the cobra and pflag libraries do it for gitleaks.
+namespace gitleaks_cli
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Bool
+    Text
+    Int
+    Uint
+    /// Texts with commas between them.
+    List
+}
+
+pub struct Flag {
+    name: str
+    kind: Kind
+    short: str = ""
+    start: str = ""
+    /// The value of the flag when it is given without one.
+    bare: str = ""
+}
+
+priv fn global_flags() -> Vec<Flag> {
+    [
+        Flag { name: "baseline-path", short: "b", kind: .Text },
+        Flag { name: "config", short: "c", kind: .Text },
+        Flag { name: "diagnostics", kind: .Text },
+        Flag { name: "diagnostics-dir", kind: .Text },
+        Flag { name: "enable-rule", kind: .List },
+        Flag { name: "exit-code", kind: .Int, start: "1" },
+        Flag { name: "gitleaks-ignore-path", short: "i", kind: .Text, start: "." },
+        Flag { name: "ignore-gitleaks-allow", kind: .Bool },
+        Flag { name: "log-level", short: "l", kind: .Text, start: "info" },
+        Flag { name: "max-archive-depth", kind: .Int, start: "0" },
+        Flag { name: "max-decode-depth", kind: .Int, start: "5" },
+        Flag { name: "max-target-megabytes", kind: .Int, start: "0" },
+        Flag { name: "no-banner", kind: .Bool },
+        Flag { name: "no-color", kind: .Bool },
+        Flag { name: "redact", kind: .Uint, start: "0", bare: "100" },
+        Flag { name: "report-format", short: "f", kind: .Text },
+        Flag { name: "report-path", short: "r", kind: .Text },
+        Flag { name: "report-template", kind: .Text },
+        Flag { name: "timeout", kind: .Int, start: "0" },
+        Flag { name: "verbose", short: "v", kind: .Bool },
+        Flag { name: "help", short: "h", kind: .Bool },
+    ]
+}
+
+priv fn command_flags(command: str) -> Vec<Flag> {
+    let out = global_flags()
+    match command {
+        "gitleaks" => out.push(Flag { name: "version", kind: .Bool }),
+        "gitleaks dir" => out.push(Flag { name: "follow-symlinks", kind: .Bool }),
+        "gitleaks git" => {
+            out.push(Flag { name: "platform", kind: .Text })
+            out.push(Flag { name: "staged", kind: .Bool })
+            out.push(Flag { name: "pre-commit", kind: .Bool })
+            out.push(Flag { name: "log-opts", kind: .Text })
+        },
+        "gitleaks detect" => {
+            out.push(Flag { name: "no-git", kind: .Bool })
+            out.push(Flag { name: "pipe", kind: .Bool })
+            out.push(Flag { name: "follow-symlinks", kind: .Bool })
+            out.push(Flag { name: "source", short: "s", kind: .Text, start: "." })
+            out.push(Flag { name: "log-opts", kind: .Text })
+            out.push(Flag { name: "platform", kind: .Text })
+        },
+        "gitleaks protect" => {
+            out.push(Flag { name: "staged", kind: .Bool })
+            out.push(Flag { name: "log-opts", kind: .Text })
+            out.push(Flag { name: "source", short: "s", kind: .Text, start: "." })
+        },
+        "gitleaks completion bash" | "gitleaks completion fish" | "gitleaks completion powershell" | "gitleaks completion zsh" => {
+            out.push(Flag { name: "no-descriptions", kind: .Bool })
+        },
+        _ => {},
+    }
+    out
+}
+
+priv fn subcommands(command: str) -> Vec<str> {
+    match command {
+        "gitleaks" => ["completion", "detect", "dir", "git", "help", "protect", "stdin", "version"],
+        "gitleaks completion" => ["bash", "fish", "powershell", "zsh"],
+        _ => [],
+    }
+}
+
+/// The subcommand that `typed` stands for.
+priv fn subcommand(command: str, typed: [u8]) -> Option<str> {
+    if command == "gitleaks" && (typed.eq(b"file") || typed.eq(b"directory")) { return .Some("gitleaks dir") }
+    for name in subcommands(command) { if typed.eq(std.bytes.of_str(name)) { return .Some("$command $name") } }
+    .None
+}
+
+/// A command line that makes no sense.
+pub struct Misuse {
+    /// The command it is about.
+    command: str
+    message: str
+}
+
+/// A command line, read.
+pub struct Matches {
+    command: str
+    flags: Vec<Flag>
+    values: Map<str, Vec<u8>>
+    lists: Map<str, Vec<str>>
+    args: Vec<Vec<u8>>
+}
+
+pub fn Matches.bytes(m: Matches, name: str) -> Vec<u8> { m.values.lookup(name) ?? [] }
+pub fn Matches.text(m: Matches, name: str) -> str { std.text.from_utf8_lossy(m.bytes(name)) }
+pub fn Matches.has(m: Matches, name: str) -> bool { m.text(name) == "true" }
+pub fn Matches.int(m: Matches, name: str) -> i64 { parse_int(m.text(name)).value }
+
+/// Whether an argument is a flag that takes the next argument.
+priv fn takes_next(flags: Vec<Flag>, arg: [u8]) -> bool {
+    if arg.len() < 2 || arg[0] != '-' || std.bytes.find_byte(arg, 0, arg.len(), '=') < arg.len() { return false }
+    let long = arg[1] == '-'
+    if !long && arg.len() != 2 { return false }
+    let name = std.text.from_utf8_lossy(arg[if long { 2 } else { 1 }..arg.len()])
+    for f in flags {
+        if name == (if long { f.name } else { f.short }) { return f.kind != .Bool && f.bare.is_empty() }
+    }
+    true
+}
+
+/// The first argument that isn't a flag or the value of one.
+priv fn first_word(command: str, args: Vec<Vec<u8>>, end_early: bool) -> Option<u64> {
+    let flags = command_flags(command)
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == b"--".to_vec() { return .None }
+        if takes_next(flags, arg) {
+            // The last argument is never looked at after a flag that takes one.
+            if end_early && args.len() - i - 1 <= 1 { return .None }
+            i += 2
+            continue
+        }
+        if !arg.is_empty() && arg[0] != '-' { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// Find the command and take its name out of the arguments.
+priv fn find_command(mut args: Vec<Vec<u8>>) -> str fails { Misuse } {
+    let command = "gitleaks"
+    while first_word(command, args, true) is .Some(at) {
+        if subcommand(command, args[at]) is .Some(next) {
+            let _ = try args.remove(at)
+            command = next
+            continue
+        }
+        if command == "gitleaks" {
+            fail Misuse { command, message: "unknown command ${gitleaks.quoted(args[at])} for \"gitleaks\"${suggest(std.text.from_utf8_lossy(args[at]))}" }
+        }
+        break
+    }
+    command
+}
+
+priv fn suggest(typed: str) -> str {
+    let out = ""
+    for name in ["completion", "dir", "git", "help", "stdin", "version"] {
+        if distance(std.bytes.of_str(std.text.lower(typed)), std.bytes.of_str(name)) <= 2 || name.starts_with(std.text.lower(typed)) { out = "$out\t$name\n" }
+    }
+    if out.is_empty() { out } else { "\n\nDid you mean this?\n$out" }
+}
+
+/// How many letters to change to get from `a` to `b`.
+priv fn distance(a: [u8], b: [u8]) -> u64 {
+    let row = [i for i in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let above = row[j + 1]
+            row[j + 1] = if a[i] == b[j] { corner } else { std.num.min(std.num.min(above, row[j]), corner) + 1 }
+            corner = above
+        }
+    }
+    row[b.len()]
+}
+
+priv fn parse(command: str, args: Vec<Vec<u8>>) -> Matches fails { Misuse } {
+    let m = Matches { command: command.clone(), flags: command_flags(command), values: Map.new<str, Vec<u8>>(), lists: Map.new<str, Vec<str>>(), args: [] }
+    for f in m.flags { m.values.insert(f.name.clone(), std.bytes.of_str(f.start)) }
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg.len() < 2 || arg[0] != '-' {
+            m.args.push(arg.clone())
+            continue
+        }
+        if arg[1] == '-' {
+            if arg.len() == 2 {
+                while i < args.len() {
+                    m.args.push(args[i].clone())
+                    i += 1
+                }
+                break
+            }
+            if arg[2] == '-' || arg[2] == '=' { fail m.misuse("bad flag syntax: ${std.text.from_utf8_lossy(arg)}") }
+            let split = std.bytes.find_byte(arg, 0, arg.len(), '=')
+            let name = std.text.from_utf8_lossy(arg[2..split])
+            let at = m.flags.find_index({ f => f.name == name }) ?? fail m.misuse("unknown flag: --$name")
+            if split < arg.len() { m.set(at, arg[split + 1..arg.len()])? } else if !bare(m.flags[at]).is_empty() {
+                m.set(at, std.bytes.of_str(bare(m.flags[at])))?
+            } else if i < args.len() {
+                m.set(at, args[i])?
+                i += 1
+            } else { fail m.misuse("flag needs an argument: ${std.text.from_utf8_lossy(arg)}") }
+            continue
+        }
+        let from: u64 = 1
+        while from < arg.len() {
+            let rest: [u8] = arg[from..arg.len()]
+            let shown = std.text.from_utf8_lossy(rest)
+            let at = m.flags.find_index({ f => f.short.len() == 1 && std.bytes.of_str(f.short)[0] == rest[0] })
+                ?? fail m.misuse("unknown shorthand flag: ${quoted_byte(rest[0])} in -$shown")
+            if rest.len() > 2 && rest[1] == '=' {
+                m.set(at, rest[2..rest.len()])?
+                break
+            }
+            if !bare(m.flags[at]).is_empty() {
+                m.set(at, std.bytes.of_str(bare(m.flags[at])))?
+                from += 1
+                continue
+            }
+            if rest.len() > 1 { m.set(at, rest[1..rest.len()])? } else if i < args.len() {
+                m.set(at, args[i])?
+                i += 1
+            } else { fail m.misuse("flag needs an argument: ${quoted_byte(rest[0])} in -$shown") }
+            break
+        }
+    }
+    m
+}
+
+priv fn bare(f: Flag) -> str { if f.kind == .Bool { "true" } else { f.bare.clone() } }
+
+pub fn Matches.misuse(m: Matches, message: str) -> Misuse { Misuse { command: m.command.clone(), message: message.clone() } }
+
+/// A letter in single quotes, as Go's `%q` writes a byte.
+priv fn quoted_byte(b: u8) -> str {
+    if b == '\'' { return "'\\''" }
+    if b == '"' { return "'\"'" }
+    let bytes: [u8; 2] = [0u8, 0u8]
+    let n: u64 = 1
+    if b < 128 { bytes[0] = b } else {
+        bytes[0] = 0xc0 | (b >> 6)
+        bytes[1] = 0x80 | (b & 63)
+        n = 2
+    }
+    let text = gitleaks.quoted(bytes[0..n])
+    "'${text[1..text.len() - 1]}'"
+}
+
+pub fn Matches.set(mut m: Matches, at: u64, value: [u8]) fails { Misuse } {
+    let name = m.flags[at].name.clone()
+    let text = std.text.from_utf8_lossy(value)
+    let problem: str = match m.flags[at].kind {
+        .Text => "",
+        .Bool => match text {
+            "1" | "t" | "T" | "TRUE" | "true" | "True" | "0" | "f" | "F" | "FALSE" | "false" | "False" => "",
+            _ => "strconv.ParseBool: parsing ${gitleaks.quoted(value)}: invalid syntax",
+        },
+        .Int => parse_int(text).problem("ParseInt", text),
+        .Uint => {
+            if text.starts_with("-") || text.starts_with("+") { "strconv.ParseUint: parsing ${gitleaks.quoted(value)}: invalid syntax" } else {
+                parse_int(text).problem("ParseUint", text)
+            }
+        },
+        .List => try {
+            let more = split_list(value)?
+            if m.lists.lookup(name) is .Some(old) {
+                let all = old
+                for item in more { all.push(item.clone()) }
+                m.lists.insert(name.clone(), all)
+            } else { m.lists.insert(name.clone(), more) }
+            ""
+        } catch { BadList { message } => message },
+    }
+    if !problem.is_empty() {
+        let short = m.flags[at].short.clone()
+        let shown = if short.is_empty() { "--$name" } else { "-$short, --$name" }
+        fail m.misuse("invalid argument ${gitleaks.quoted(value)} for \"$shown\" flag: $problem")
+    }
+    let kept = if m.flags[at].kind == .Bool { std.bytes.of_str(if text.starts_with("1") || std.text.lower(text).starts_with("t") { "true" } else { "false" }) } else { value.to_vec() }
+    m.values.insert(name, kept)
+}
+
+@derive(Copy, Eq)
+pub enum Flaw { None, Syntax, Range }
+
+pub struct Number { value: i64, flaw: Flaw }
+
+pub fn Number.problem(n: Number, call: str, text: str) -> str {
+    match n.flaw {
+        .None => "",
+        .Syntax => "strconv.$call: parsing ${gitleaks.quoted(std.bytes.of_str(text))}: invalid syntax",
+        .Range => "strconv.$call: parsing ${gitleaks.quoted(std.bytes.of_str(text))}: value out of range",
+    }
+}
+
+/// Go's `strconv.ParseInt` with base 0: takes `0x1f`, `0b1`, `0o7`, `017` and `1_000`.
+priv fn parse_int(text: str) -> Number {
+    let bad = Number { value: 0, flaw: .Syntax }
+    let b = std.bytes.of_str(text)
+    let at: u64 = 0
+    let negative = false
+    if at < b.len() && (b[at] == '-' || b[at] == '+') {
+        negative = b[at] == '-'
+        at += 1
+    }
+    if at == b.len() { return bad }
+    let base: u64 = 10
+    // Whether a digit or the prefix is right before, so that `_` may follow.
+    let ready = false
+    if b[at] == '0' && b.len() > at + 1 {
+        let mark = b[at + 1] | 0x20
+        if b.len() > at + 2 && (mark == 'x' || mark == 'b' || mark == 'o') {
+            base = if mark == 'x' { 16 } else if mark == 'b' { 2 } else { 8 }
+            at += 2
+        } else {
+            base = 8
+            at += 1
+        }
+        ready = true
+    }
+    let value: u64 = 0
+    let over = false
+    let last: u8 = 0
+    while at < b.len() {
+        let c = b[at]
+        at += 1
+        last = c
+        if c == '_' {
+            if !ready { return bad }
+            ready = false
+            continue
+        }
+        let digit: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if (c | 0x20) >= 'a' && (c | 0x20) <= 'z' { ((c | 0x20) - 'a').to_u64() + 10 } else { 99 }
+        if digit >= base { return bad }
+        ready = true
+        if value > (1u64 << 63) / base { over = true }
+        if !over { value = value * base + digit }
+    }
+    if last == '_' { return bad }
+    let most: u64 = if negative { 1u64 << 63 } else { (1u64 << 63) - 1 }
+    if over || value > most { return Number { value: if negative { std.i64.MIN } else { std.i64.MAX }, flaw: .Range } }
+    Number { value: if value == 1u64 << 63 { std.i64.MIN } else if negative { 0 - value.to_i64() } else { value.to_i64() }, flaw: .None }
+}
+
+priv struct BadList { message: str }
+
+/// The fields of the first line of `text`, which is CSV.
+priv fn split_list(text: [u8]) -> Vec<str> fails { BadList } {
+    let out: Vec<str> = []
+    if text.is_empty() { return out }
+    let end = std.bytes.find_byte(text, 0, text.len(), '\n')
+    let at: u64 = 0
+    while true {
+        let field: Vec<u8> = []
+        if at < end && text[at] == '"' {
+            at += 1
+            while true {
+                if at >= text.len() { fail BadList { message: "parse error on line 1, column ${at + 1}: extraneous or missing \" in quoted-field" } }
+                if text[at] != '"' {
+                    field.push(text[at])
+                    at += 1
+                    continue
+                }
+                if at + 1 < text.len() && text[at + 1] == '"' {
+                    field.push('"')
+                    at += 2
+                    continue
+                }
+                at += 1
+                break
+            }
+            if at < end && text[at] != ',' { fail BadList { message: "parse error on line 1, column $at: extraneous or missing \" in quoted-field" } }
+        } else {
+            while at < end && text[at] != ',' {
+                if text[at] == '"' { fail BadList { message: "parse error on line 1, column ${at + 1}: bare \" in non-quoted field" } }
+                field.push(text[at])
+                at += 1
+            }
+        }
+        out.push(std.text.from_utf8_lossy(field))
+        if at >= end { break }
+        at += 1
+    }
+    out
+}

@@ -1,0 +1,9 @@
+/// Runs the cases `gen.go` made with Go's `regexp` and reports every difference.
+Package {
+    name: "regexp_check"
+    version: "0.1.0"
+    entry: "regexp_check.main"
+    deps: [
+        Dep { name: "goregexp" }
+    ]
+}

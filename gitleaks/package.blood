@@ -1,0 +1,13 @@
+/// `gitleaks`: finds secrets in text, files and git history, ported from gitleaks/gitleaks.
+Package {
+    name: "gitleaks"
+    version: "8.30.1"
+    deps: [
+        Dep { name: "goregexp" }
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "toml", source: .Blood }
+    ]
+    caps: [.Fs]
+    test_caps: [.Env, .Fs]
+    ffi: Ffi { symbols: ["getcwd", "readlink"] }
+}
