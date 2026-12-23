@@ -6,6 +6,15 @@ pub const VERSION: str = "8.30.1"
 /// Why a config can't be used.
 pub struct BadConfig {
     pub message: str
+    /// Whether the original crashes with this message.
+    pub crash: bool
+}
+
+priv fn bad(message: str) -> BadConfig { BadConfig { message: message.clone(), crash: false } }
+
+/// The same with more in front, unless the original crashes.
+priv fn BadConfig.within(e: BadConfig, place: str) -> BadConfig {
+    BadConfig { message: if e.crash { e.message.clone() } else { "$place${e.message}" }, crash: e.crash }
 }
 
 /// A Go regular expression in a config. Its number tells which one it is, so that every thread can
@@ -101,25 +110,27 @@ pub fn Config.parse(text: str, path: str, mut logs: Logs) -> Config needs { std.
 }
 
 /// Whether `text` is TOML at all, with the reason viper gives when it isn't.
-pub fn check_toml(text: str) fails { BadConfig } {
-    let _ = parse_toml(text)?
+pub fn check_toml(text: [u8]) fails { BadConfig } {
+    let problem = toml_problem(text)
+    if !problem.is_empty() { fail bad("While parsing config: toml: $problem") }
 }
 
 priv fn parse_toml(text: str) -> toml.Value fails { BadConfig } {
     try { toml.parse(text)? } catch {
-        toml.Error { msg, .. } => fail BadConfig { message: "While parsing config: toml: $msg" },
+        toml.Error { msg, .. } => fail bad("While parsing config: toml: $msg"),
     }
 }
 
 priv fn Reader.load(mut r: Reader, text: str, path: str, mut logs: Logs) -> Config needs { std.sys.Fs } fails { BadConfig } {
     let root = parse_toml(text)?
+    if r.check { check_shape(root)? }
     let c = Config {
-        title: str_of(root, "title")?, description: str_of(root, "description")?, rules: [], places: Map.new<str, u64>(), order: [],
-        allowlists: [], min_version: str_of(root, "minVersion")?, path: path.clone(),
+        title: str_of(root, "title"), description: str_of(root, "description"), rules: [], places: Map.new<str, u64>(), order: [],
+        allowlists: [], min_version: str_of(root, "minVersion"), path: path.clone(),
         extend: Extend { path: "", use_default: false, disabled_rules: [] }, patterns: 0,
     }
     if field(root, "extend") is .Some(e) {
-        c.extend = Extend { path: str_of(e, "path")?, use_default: bool_of(e, "useDefault")?, disabled_rules: strs_of(e, "disabledRules")? }
+        c.extend = Extend { path: str_of(e, "path"), use_default: bool_of(e, "useDefault"), disabled_rules: strs_of(e, "disabledRules") }
     }
     if field(root, "rules") is .Some(list) {
         for item in items_of(list) {
@@ -132,7 +143,7 @@ priv fn Reader.load(mut r: Reader, text: str, path: str, mut logs: Logs) -> Conf
         let .Some(rule) = c.rule(id) else { continue }
         for need in rule.required {
             if !c.places.contains(need.rule) {
-                fail BadConfig { message: "${rule.id}: [[rules.required]] rule ID '${need.rule}' does not exist" }
+                fail bad("${rule.id}: [[rules.required]] rule ID '${need.rule}' does not exist")
             }
         }
     }
@@ -143,26 +154,26 @@ priv fn Reader.load(mut r: Reader, text: str, path: str, mut logs: Logs) -> Conf
     if field(root, "allowlists") is .Some(list) { lists = items_of(list) }
     if field(root, "allowlist") is .Some(old) {
         if !lists.is_empty() {
-            fail BadConfig { message: "[allowlist] is deprecated, it cannot be used alongside [[allowlists]]" }
+            fail bad("[allowlist] is deprecated, it cannot be used alongside [[allowlists]]")
         }
         lists.push(old.to_owned())
     }
     for item in lists {
-        let a = try { r.allowlist(item)? } catch { BadConfig { message } => fail BadConfig { message: "[[allowlists]] $message" } }
-        let targets = strs_of(item, "targetRules")?
+        let a = try { r.allowlist(item)? } catch { BadConfig { message, crash } => fail (BadConfig { message, crash }).within("[[allowlists]] ") }
+        let targets = strs_of(item, "targetRules")
         for id in targets { targeted.push((id.clone(), a.clone())) }
         if targets.is_empty() { c.allowlists.push(move a) }
     }
 
     if r.depth < 2 {
         if !c.extend.path.is_empty() && c.extend.use_default {
-            fail BadConfig { message: "unable to load config due to extend.path and extend.useDefault being set" }
+            fail bad("unable to load config due to extend.path and extend.useDefault being set")
         }
         let depth = r.depth
         if c.extend.use_default {
             r.depth += 1
             let base = try { r.load(DEFAULT_CONFIG, "", mut logs)? } catch {
-                BadConfig { message } => fail BadConfig { message: "failed to load extended default config, err: $message" },
+                BadConfig { message, crash } => fail (BadConfig { message, crash }).within("failed to load extended default config, err: "),
             }
             logs.say(.Debug, "extending config with default config", [])
             c.merge(move base, "default", mut logs)
@@ -170,7 +181,7 @@ priv fn Reader.load(mut r: Reader, text: str, path: str, mut logs: Logs) -> Conf
             r.depth += 1
             let from = c.extend.path.clone()
             let base = try { r.load_file(from, mut logs)? } catch {
-                BadConfig { message } => fail BadConfig { message: "failed to load extended config, err: $message" },
+                BadConfig { message, crash } => fail (BadConfig { message, crash }).within("failed to load extended config, err: "),
             }
             c.merge(move base, from, mut logs)
         }
@@ -181,7 +192,7 @@ priv fn Reader.load(mut r: Reader, text: str, path: str, mut logs: Logs) -> Conf
         for id in c.order { if c.rule(id) is .Some(rule) { check_rule(rule, r.check)? } }
         for (id, a) in move targeted {
             let .Some(at) = c.places.lookup(id) else {
-                fail BadConfig { message: "[[allowlists]] target rule ID '$id' does not exist" }
+                fail bad("[[allowlists]] target rule ID '$id' does not exist")
             }
             c.rules[at].allowlists.push(move a)
         }
@@ -192,16 +203,17 @@ priv fn Reader.load(mut r: Reader, text: str, path: str, mut logs: Logs) -> Conf
 
 priv fn Reader.load_file(mut r: Reader, path: str, mut logs: Logs) -> Config needs { std.sys.Fs } fails { BadConfig } {
     let text = read_config(path)?
-    check_toml(text)?
     logs.say(.Debug, "extending config with $path", [])
     r.load(text, path, mut logs)?
 }
 
 /// The text of a config file, with Go's message when it can't be read.
 pub fn read_config(path: str) -> str needs { std.sys.Fs } fails { BadConfig } {
-    try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } catch {
-        std.sys.IoError { kind, .. } => fail BadConfig { message: "open $path: ${io_reason(kind)}" },
+    let text = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind, .. } => fail bad("${if kind is .IsDir { "read" } else { "open" }} $path: ${io_reason(kind)}"),
     }
+    check_toml(text)?
+    std.text.from_utf8_lossy(text)
 }
 
 /// What the operating system calls an error.
@@ -277,7 +289,7 @@ priv fn Reader.pattern(mut r: Reader, source: str) -> Pattern fails { BadConfig 
 fn compile(source: str) -> goregexp.Regexp fails { BadConfig } {
     try { goregexp.Regexp.compile(source)? } catch {
         goregexp.BadPattern { code, part } => {
-            fail BadConfig { message: "regexp: Compile(${go_quote(source)}): ${(goregexp.BadPattern { code, part }).message()}" }
+            fail BadConfig { message: "regexp: Compile(${go_quote(source)}): ${(goregexp.BadPattern { code, part }).message()}", crash: true }
         },
     }
 }
@@ -289,62 +301,62 @@ priv fn go_quote(text: str) -> str {
 }
 
 priv fn Reader.rule(mut r: Reader, item: toml.Value) -> Rule fails { BadConfig } {
-    let id = str_of(item, "id")?
-    let path = str_of(item, "path")?
-    let regex = str_of(item, "regex")?
+    let id = str_of(item, "id")
+    let path = str_of(item, "path")
+    let regex = str_of(item, "regex")
     let rule = Rule {
-        id: id.clone(), description: str_of(item, "description")?,
+        id: id.clone(), description: str_of(item, "description"),
         path: if path.is_empty() { Option.None } else { Option.Some(r.pattern(path)?) },
         regex: if regex.is_empty() { Option.None } else { Option.Some(r.pattern(regex)?) },
-        secret_group: int_of(item, "secretGroup")? ?? 0, entropy: float_of(item, "entropy")?,
-        keywords: [std.text.lower(k) for k in strs_of(item, "keywords")?],
-        tags: strs_of(item, "tags")?, allowlists: [], required: [], skip_report: bool_of(item, "skipReport")?,
+        secret_group: int_of(item, "secretGroup") ?? 0, entropy: float_of(item, "entropy"),
+        keywords: [std.text.lower(k) for k in strs_of(item, "keywords")],
+        tags: strs_of(item, "tags"), allowlists: [], required: [], skip_report: bool_of(item, "skipReport"),
     }
     let lists: Vec<toml.Value> = []
     if field(item, "allowlists") is .Some(list) { lists = items_of(list) }
     if field(item, "allowlist") is .Some(old) {
         if !lists.is_empty() {
-            fail BadConfig { message: "$id: [rules.allowlist] is deprecated, it cannot be used alongside [[rules.allowlist]]" }
+            fail bad("$id: [rules.allowlist] is deprecated, it cannot be used alongside [[rules.allowlist]]")
         }
         lists.push(old.to_owned())
     }
     for a in lists {
         rule.allowlists.push(try { r.allowlist(a)? } catch {
-            BadConfig { message } => fail BadConfig { message: "$id: [[rules.allowlists]] $message" },
+            BadConfig { message, crash } => fail (BadConfig { message, crash }).within("$id: [[rules.allowlists]] "),
         })
     }
     if field(item, "required") is .Some(list) {
         for need in items_of(list) {
-            let other = str_of(need, "id")?
-            if other.is_empty() { fail BadConfig { message: "$id: [[rules.required]] rule ID is empty" } }
-            rule.required.push(Required { rule: other, within_lines: int_of(need, "withinLines")?, within_columns: int_of(need, "withinColumns")? })
+            let other = str_of(need, "id")
+            if other.is_empty() { fail bad("$id: [[rules.required]] rule ID is empty") }
+            rule.required.push(Required { rule: other, within_lines: int_of(need, "withinLines"), within_columns: int_of(need, "withinColumns") })
         }
     }
     rule
 }
 
 priv fn Reader.allowlist(mut r: Reader, item: toml.Value) -> Allowlist fails { BadConfig } {
-    let condition = str_of(item, "condition")?
+    let condition = str_of(item, "condition")
     let all = match std.text.upper(condition) {
         "AND" | "&&" => true,
         "" | "OR" | "||" => false,
-        _ => fail BadConfig { message: "unknown allowlist |condition| '$condition' (expected 'and', 'or')" },
+        _ => fail bad("unknown allowlist |condition| '$condition' (expected 'and', 'or')"),
     }
-    let named = str_of(item, "regexTarget")?
+    let named = str_of(item, "regexTarget")
     let target: Target = match named {
         "" | "secret" => .Secret,
         "match" => .Match,
         "line" => .Line,
-        _ => fail BadConfig { message: "unknown allowlist |regexTarget| '$named' (expected 'match', 'line')" },
+        _ => fail bad("unknown allowlist |regexTarget| '$named' (expected 'match', 'line')"),
     }
-    let regexes = r.any_of(strs_of(item, "regexes")?)?
-    let paths = r.any_of(strs_of(item, "paths")?)?
-    let commits = unique([std.text.lower(c).trim().clone() for c in strs_of(item, "commits")?])
-    let stop_words = unique([std.text.lower(w) for w in strs_of(item, "stopwords")?])
+    let regexes = r.any_of(strs_of(item, "regexes"))?
+    let paths = r.any_of(strs_of(item, "paths"))?
+    let commits = unique([std.text.lower(c).trim().clone() for c in strs_of(item, "commits")])
+    let stop_words = unique([std.text.lower(w) for w in strs_of(item, "stopwords")])
     if commits.is_empty() && paths.is_none() && regexes.is_none() && stop_words.is_empty() {
-        fail BadConfig { message: "must contain at least one check for: commits, paths, regexes, or stopwords" }
+        fail bad("must contain at least one check for: commits, paths, regexes, or stopwords")
     }
-    Allowlist { description: str_of(item, "description")?, all, commits, paths, target, regexes, stop_words }
+    Allowlist { description: str_of(item, "description"), all, commits, paths, target, regexes, stop_words }
 }
 
 /// One pattern that matches when any of `sources` does.
@@ -365,15 +377,15 @@ priv fn check_rule(rule: Rule, look: bool) fails { BadConfig } {
         if !rule.description.is_empty() { more.push(", description: ${rule.description}") }
         if rule.regex is .Some(p) { more.push(", regex: ${p.source}") }
         if rule.path is .Some(p) { more.push(", path: ${p.source}") }
-        fail BadConfig { message: "rule |id| is missing or empty$more" }
+        fail bad("rule |id| is missing or empty$more")
     }
     if rule.regex.is_none() && rule.path.is_none() {
-        fail BadConfig { message: "${rule.id}: both |regex| and |path| are empty, this rule will have no effect" }
+        fail bad("${rule.id}: both |regex| and |path| are empty, this rule will have no effect")
     }
     if look && rule.secret_group > 0 && rule.regex is .Some(p) {
         let groups = compile(p.source)?.groups.to_i64()
         if rule.secret_group > groups {
-            fail BadConfig { message: "${rule.id}: invalid regex secret group ${rule.secret_group}, max regex secret group $groups" }
+            fail bad("${rule.id}: invalid regex secret group ${rule.secret_group}, max regex secret group $groups")
         }
     }
 }
@@ -387,7 +399,7 @@ priv fn check_version(wanted: str, path: str, mut logs: Logs) fails { BadConfig 
         return
     }
     let .Some(need) = parse_version(wanted) else {
-        fail BadConfig { message: "invalid minVersion '$wanted': Malformed version: $wanted" }
+        fail bad("invalid minVersion '$wanted': Malformed version: $wanted")
     }
     let .Some(have) = parse_version(VERSION) else { return }
     if version_before(have, need) {
@@ -454,8 +466,181 @@ priv fn items_of(v: toml.Value) -> Vec<toml.Value> {
     }
 }
 
-priv fn wrong(name: str, want: str, v: toml.Value) -> BadConfig {
+/// What `v` is as text, or nothing when it has no such form.
+priv fn text_in(v: toml.Value) -> Option<str> {
+    match v {
+        .Str { v } => .Some(v.clone()),
+        .Int { v } => .Some("$v"),
+        .Float { v } => .Some(go_float(v)),
+        .Bool { v } => .Some(if v { "1" } else { "0" }),
+        _ => .None,
+    }
+}
+
+priv fn str_of(v: toml.Value, name: str) -> str { if field(v, name) is .Some(x) { text_in(x) ?? "" } else { "" } }
+
+/// A list of strings. A string on its own is split at its commas.
+priv fn strs_of(v: toml.Value, name: str) -> Vec<str> {
+    let .Some(x) = field(v, name) else { return [] }
+    if x is .Str { .. } {
+        let text = text_in(x) ?? ""
+        return if text.is_empty() { [] } else { text.split(",") }
+    }
+    [text_in(item) ?? "" for item in items_of(x)]
+}
+
+priv fn bool_of(v: toml.Value, name: str) -> bool {
+    let .Some(x) = field(v, name) else { return false }
+    match x {
+        .Bool { v } => v,
+        .Int { v } => v != 0,
+        .Float { v } => v != 0.0,
+        .Str { v } => truth_in(v) ?? false,
+        _ => false,
+    }
+}
+
+priv fn truth_in(text: str) -> Option<bool> {
+    match text {
+        "1" | "t" | "T" | "TRUE" | "true" | "True" => .Some(true),
+        "" | "0" | "f" | "F" | "FALSE" | "false" | "False" => .Some(false),
+        _ => .None,
+    }
+}
+
+priv fn int_of(v: toml.Value, name: str) -> Option<i64> {
+    let .Some(x) = field(v, name) else { return .None }
+    match x {
+        .Int { v } => .Some(v),
+        .Float { v } => .Some(v.to_i64()),
+        .Bool { v } => .Some(if v { 1 } else { 0 }),
+        .Str { v } => .Some(if v.is_empty() { 0 } else { parse_int(v).value }),
+        _ => .None,
+    }
+}
+
+priv fn float_of(v: toml.Value, name: str) -> f64 {
+    let .Some(x) = field(v, name) else { return 0.0 }
+    match x {
+        .Float { v } => v,
+        .Int { v } => v.to_f64(),
+        .Bool { v } => if v { 1.0 } else { 0.0 },
+        .Str { v } => std.num.parse_f64(v) ?? 0.0,
+        _ => 0.0,
+    }
+}
+
+// Finding every value of the wrong kind, as the original names them all at once.
+
+@derive(Copy, Eq)
+priv enum Kind { Text, Truth, Whole, Number }
+
+priv struct Shape { errors: Vec<str> }
+
+priv fn check_shape(root: toml.Value) fails { BadConfig } {
+    let s = Shape { errors: [] }
+    s.values(root, "", ["Title", "Description", "MinVersion"], .Text)
+    if field(root, "extend") is .Some(e) && s.table(e, "Extend") {
+        s.values(e, "Extend.", ["Path", "URL"], .Text)
+        s.values(e, "Extend.", ["UseDefault"], .Truth)
+        s.texts(e, "Extend.", "DisabledRules")
+    }
+    let rules = s.tables(root, "", "Rules")
+    for i in 0..rules.len() {
+        let rule = rules[i]
+        let place = "Rules[$i]"
+        if !s.table(rule, place) { continue }
+        place.push(".")
+        s.values(rule, place, ["ID", "Description", "Path", "Regex"], .Text)
+        s.values(rule, place, ["SecretGroup"], .Whole)
+        s.values(rule, place, ["Entropy"], .Number)
+        s.values(rule, place, ["SkipReport"], .Truth)
+        s.texts(rule, place, "Keywords")
+        s.texts(rule, place, "Tags")
+        s.allowlists(rule, place, false)
+        let required = s.tables(rule, place, "Required")
+        for j in 0..required.len() {
+            let at = "${place}Required[$j]"
+            if !s.table(required[j], at) { continue }
+            at.push(".")
+            s.values(required[j], at, ["ID"], .Text)
+            s.values(required[j], at, ["withinLines", "withinColumns"], .Whole)
+        }
+    }
+    s.allowlists(root, "", true)
+    if s.errors.is_empty() { return }
+    s.errors.sort()
+    fail bad("${s.errors.len()} error(s) decoding:\n\n* ${std.text.join(s.errors, "\n* ")}")
+}
+
+priv fn Shape.allowlists(mut s: Shape, v: toml.Value, place: str, targeted: bool) {
+    if field(v, "allowlist") is .Some(old) { s.allowlist(old, "${place}AllowList", targeted) }
+    let list = s.tables(v, place, "Allowlists")
+    for i in 0..list.len() { s.allowlist(list[i], "${place}Allowlists[$i]", targeted) }
+}
+
+priv fn Shape.allowlist(mut s: Shape, v: toml.Value, name: str, targeted: bool) {
+    if !s.table(v, name) { return }
+    let place = "$name."
+    if targeted { s.texts(v, place, "TargetRules") }
+    s.values(v, place, ["Description", "Condition", "RegexTarget"], .Text)
+    for list in ["Commits", "Paths", "Regexes", "StopWords"] { s.texts(v, place, list) }
+}
+
+priv fn Shape.table(mut s: Shape, v: toml.Value, name: str) -> bool {
     let got = match v {
+        .Table { .. } => return true,
+        .Array { .. } => "slice",
+        .DateTime { .. } => "struct",
+        _ => kind_name(v),
+    }
+    s.errors.push("'$name' expected a map, got '$got'")
+    false
+}
+
+priv fn Shape.tables(s: Shape, v: toml.Value, place: str, name: str) -> Vec<toml.Value> {
+    let .Some(x) = field(v, name) else { return [] }
+    if x is .Str { .. } { return [toml.Value.Str { v: part.clone() } for part in strs_of(v, name)] }
+    items_of(x)
+}
+
+priv fn Shape.texts(mut s: Shape, v: toml.Value, place: str, name: str) {
+    let .Some(x) = field(v, name) else { return }
+    if x is .Str { .. } { return }
+    let items = items_of(x)
+    for i in 0..items.len() { s.value(items[i], "$place$name[$i]", .Text) }
+}
+
+priv fn Shape.values(mut s: Shape, v: toml.Value, place: str, names: Vec<str>, kind: Kind) {
+    for name in names { if field(v, name) is .Some(x) { s.value(x, "$place$name", kind) } }
+}
+
+priv fn Shape.value(mut s: Shape, v: toml.Value, name: str, kind: Kind) {
+    if v is .Str { v: text } {
+        if kind == .Truth && truth_in(text).is_none() {
+            s.errors.push("cannot parse '$name' as bool: strconv.ParseBool: parsing ${quoted(text)}: invalid syntax")
+        }
+        if kind == .Whole && !text.is_empty() {
+            let n = parse_int(text)
+            if n.flaw != .None { s.errors.push("cannot parse '$name' as int: ${n.problem("ParseInt", text)}") }
+        }
+        if kind == .Number && !text.is_empty() && (try std.num.parse_f64(text)).ok().is_none() {
+            s.errors.push("cannot parse '$name' as float: strconv.ParseFloat: parsing ${quoted(text)}: invalid syntax")
+        }
+        return
+    }
+    if text_in(v).is_some() { return }
+    let want = match kind {
+        .Text => "string",
+        .Truth => "bool",
+        .Whole => "int",
+        .Number => "float64",
+    }
+    s.errors.push("'$name' expected type '$want', got unconvertible type '${kind_name(v)}', value: '${shown(v)}'")
+}
+
+priv fn kind_name(v: toml.Value) -> str {
+    match v {
         .Str { .. } => "string",
         .Int { .. } => "int64",
         .Float { .. } => "float64",
@@ -464,80 +649,19 @@ priv fn wrong(name: str, want: str, v: toml.Value) -> BadConfig {
         .Array { .. } => "[]interface {}",
         .Table { .. } => "map[string]interface {}",
     }
-    BadConfig { message: "1 error(s) decoding:\n\n* '$name' expected type '$want', got unconvertible type '$got'" }
 }
 
-priv fn as_str(v: toml.Value, name: str) -> str fails { BadConfig } {
+/// A value the way Go's `%v` writes it.
+priv fn shown(v: toml.Value) -> str {
     match v {
-        .Str { v } => v.clone(),
-        .Int { v } => "$v",
-        .Float { v } => go_float(v),
-        .Bool { v } => if v { "1" } else { "0" },
-        _ => fail wrong(name, "string", v),
-    }
-}
-
-priv fn str_of(v: toml.Value, name: str) -> str fails { BadConfig } {
-    if field(v, name) is .Some(x) { as_str(x, name)? } else { "" }
-}
-
-/// A list of strings. A string on its own is split at its commas.
-priv fn strs_of(v: toml.Value, name: str) -> Vec<str> fails { BadConfig } {
-    let .Some(x) = field(v, name) else { return [] }
-    let out: Vec<str> = []
-    if x is .Str { .. } {
-        let text = as_str(x, name)?
-        if !text.is_empty() { for part in text.split(",") { out.push(part.clone()) } }
-        return out
-    }
-    for item in items_of(x) { out.push(as_str(item, name)?) }
-    out
-}
-
-priv fn bool_of(v: toml.Value, name: str) -> bool fails { BadConfig } {
-    let .Some(x) = field(v, name) else { return false }
-    match x {
-        .Bool { v } => v,
-        .Int { v } => v != 0,
-        .Float { v } => v != 0.0,
-        .Str { v } => match v {
-            "1" | "t" | "T" | "TRUE" | "true" | "True" => true,
-            "" | "0" | "f" | "F" | "FALSE" | "false" | "False" => false,
-            _ => fail BadConfig { message: "1 error(s) decoding:\n\n* cannot parse '$name' as bool: strconv.ParseBool: parsing ${quoted(v)}: invalid syntax" },
+        .Bool { v } => "$v",
+        .Array { items } => "[${std.text.join([shown(i) for i in items], " ")}]",
+        .Table { entries } => {
+            let parts = ["${std.text.lower(e.key)}:${shown(e.value)}" for e in entries]
+            parts.sort()
+            "map[${std.text.join(parts, " ")}]"
         },
-        _ => fail wrong(name, "bool", x),
-    }
-}
-
-priv fn int_of(v: toml.Value, name: str) -> Option<i64> fails { BadConfig } {
-    let .Some(x) = field(v, name) else { return .None }
-    match x {
-        .Int { v } => .Some(v),
-        .Float { v } => .Some(v.to_i64()),
-        .Bool { v } => .Some(if v { 1 } else { 0 }),
-        .Str { v } => {
-            if v.is_empty() { return .Some(0) }
-            .Some(std.num.parse_i64(v) ?? fail BadConfig {
-                message: "1 error(s) decoding:\n\n* cannot parse '$name' as int: strconv.ParseInt: parsing ${quoted(v)}: invalid syntax",
-            })
-        },
-        _ => fail wrong(name, "int", x),
-    }
-}
-
-priv fn float_of(v: toml.Value, name: str) -> f64 fails { BadConfig } {
-    let .Some(x) = field(v, name) else { return 0.0 }
-    match x {
-        .Float { v } => v,
-        .Int { v } => v.to_f64(),
-        .Bool { v } => if v { 1.0 } else { 0.0 },
-        .Str { v } => {
-            if v.is_empty() { return 0.0 }
-            std.num.parse_f64(v) ?? fail BadConfig {
-                message: "1 error(s) decoding:\n\n* cannot parse '$name' as float: strconv.ParseFloat: parsing ${quoted(v)}: invalid syntax",
-            }
-        },
-        _ => fail wrong(name, "float64", x),
+        _ => text_in(v) ?? "",
     }
 }
 

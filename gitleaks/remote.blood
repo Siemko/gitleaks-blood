@@ -35,7 +35,7 @@ priv fn Platform.name(p: Platform) -> str {
 }
 
 /// Where the repository at `source` comes from.
-pub fn find_remote(source: [u8], wanted: Platform, mut logs: Logs) -> Remote needs { std.sys.Process } {
+pub fn find_remote(source: [u8], wanted: Platform, mut logs: Logs) -> Remote needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
     if wanted == .None { return Remote { platform: .None, url: "" } }
     let out = std.bytes.Bytes.new()
     let run = run_git(["ls-remote", "--quiet", "--get-url"], std.text.from_utf8_lossy(source), mut out)
@@ -90,6 +90,13 @@ priv struct Site { url: str, host: str }
 
 priv struct BadUrl { message: str }
 
+/// Check the `%41` at `at`. A host may only have some of them.
+priv fn check_escape(text: [u8], at: u64, host: bool) fails { BadUrl } {
+    let ok = at + 2 < text.len() && digit_of(text[at + 1]) < 16 && digit_of(text[at + 2]) < 16
+    if ok && host && text[at + 1] < '8' && text[at..at + 3] != b"%25" { ok = false }
+    if !ok { fail BadUrl { message: "invalid URL escape ${quoted(text[at..std.num.min(at + 3, text.len())])}" } }
+}
+
 /// The parts of Go's `url.Parse` that matter here. The result has no user in it.
 priv fn parse_url(url: str) -> Site fails { BadUrl } {
     let b = std.bytes.of_str(url)
@@ -117,7 +124,13 @@ priv fn parse_url(url: str) -> Site fails { BadUrl } {
         let slash = std.bytes.find_byte(rest, 2, rest.len(), '/')
         let from: u64 = 2
         for i in 2..slash { if rest[i] == '@' { from = i + 1 } }
-        host = std.text.from_utf8_lossy(rest[from..slash])
+        let name: [u8] = rest[from..slash]
+        host = std.text.from_utf8_lossy(name)
+        for i in 0..name.len() {
+            if name[i] == '%' { check_escape(name, i, true)? } else if name[i] < 128 && !is_word(name[i]) && !std.bytes.of_str("-_.~!$&'()*+,;=:[]<>\"").contains(name[i]) {
+                fail BadUrl { message: "invalid character ${quoted(name[i..i + 1])} in host name" }
+            }
+        }
         rest = rest[slash..rest.len()]
         start = "$start//$host"
         let mark = std.bytes.of_str(host)
@@ -129,17 +142,34 @@ priv fn parse_url(url: str) -> Site fails { BadUrl } {
         }
         if host.starts_with("[") && host.ends_with("]") { host = host[1..host.len() - 1].clone() }
     }
-    let path = std.bytes.Bytes.new()
-    for c in rest {
-        if is_word(c) || std.bytes.of_str("-_.~/%:@&=+$$,;!'()*[]").contains(c) { path.push_byte(c) } else {
-            path.push_byte('%')
-            for d in [c >> 4, c & 15] { path.push_byte(if d < 10 { '0' + d } else { 'A' + d - 10 }) }
+    // A path with odd characters is written anew.
+    let odd = false
+    let plain: Vec<u8> = []
+    let i: u64 = 0
+    while i < rest.len() {
+        if rest[i] == '%' {
+            check_escape(rest, i, false)?
+            plain.push((digit_of(rest[i + 1]) << 4) | digit_of(rest[i + 2]))
+            i += 3
+            continue
         }
+        if !is_word(rest[i]) && !std.bytes.of_str("-_.~/:@&=+$,;!'()*[]").contains(rest[i]) { odd = true }
+        plain.push(rest[i])
+        i += 1
     }
+    let path = std.bytes.Bytes.new()
+    if odd {
+        for c in plain {
+            if is_word(c) || std.bytes.of_str("-_.~/:@&=+$,;").contains(c) { path.push_byte(c) } else {
+                path.push_byte('%')
+                for d in [c >> 4, c & 15] { path.push_byte(if d < 10 { '0' + d } else { 'A' + d - 10 }) }
+            }
+        }
+    } else { path.push_bytes(rest) }
     Site { url: "$start${std.text.from_utf8_lossy(path.view_of())}$tail", host }
 }
 
-priv fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') }
+fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') }
 
 /// The link to a finding, or nothing when there is none.
 fn Remote.link(r: Remote, f: Finding) -> Vec<u8> {

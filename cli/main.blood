@@ -132,8 +132,8 @@ priv fn load_config(m: Matches, source: [u8], console: Console) -> gitleaks.Conf
     }
     let content = env_text("GITLEAKS_CONFIG_TOML")
     if path.is_empty() && !content.is_empty() {
-        try { gitleaks.check_toml(content)? } catch {
-            gitleaks.BadConfig { message } => {
+        try { gitleaks.check_toml(std.bytes.of_str(content))? } catch {
+            gitleaks.BadConfig { message, .. } => {
                 let fields: Vec<(str, gitleaks.Field)> = [("error", gitleaks.Field.Text { text: message }), ("content", gitleaks.Field.Text { text: content.clone() })]
                 console.print(gitleaks.Log { level: .Fatal, message: "unable to load gitleaks config from GITLEAKS_CONFIG_TOML env var", fields })
                 fail Quit { code: 1 }
@@ -146,9 +146,9 @@ priv fn load_config(m: Matches, source: [u8], console: Console) -> gitleaks.Conf
             })
         }
         return try { gitleaks.Config.parse(content, "", mut logs)? } catch {
-            gitleaks.BadConfig { message } => {
+            gitleaks.BadConfig { message, crash } => {
                 console.flush(mut logs)
-                fail console.fatal("Failed to load config", message)
+                fail bad_config(console, message, crash)
             },
         }
     }
@@ -169,7 +169,7 @@ priv fn load_config(m: Matches, source: [u8], console: Console) -> gitleaks.Conf
         }
         if fallback {
             return try { gitleaks.Config.default(mut logs)? } catch {
-                gitleaks.BadConfig { message } => fail console.fatal("Failed to load config", message),
+                gitleaks.BadConfig { message, crash } => fail bad_config(console, message, crash),
             }
         }
         console.say(.Debug, "using existing gitleaks config $own_text from `(--source)/.gitleaks.toml`")
@@ -181,17 +181,20 @@ priv fn load_config(m: Matches, source: [u8], console: Console) -> gitleaks.Conf
             fail console.fatal("unable to load gitleaks config, err: Config File \".gitleaks\" Not Found in \"[${std.text.from_utf8_lossy(folder)}]\"", "")
         }
     }
-    let text = try {
-        let text = gitleaks.read_config(path)?
-        gitleaks.check_toml(text)?
-        text
-    } catch { gitleaks.BadConfig { message } => fail console.fatal("unable to load gitleaks config, err: $message", "") }
+    let text = try { gitleaks.read_config(path)? } catch { gitleaks.BadConfig { message, .. } => fail console.fatal("unable to load gitleaks config, err: $message", "") }
     try { gitleaks.Config.parse(text, path, mut logs)? } catch {
-        gitleaks.BadConfig { message } => {
+        gitleaks.BadConfig { message, crash } => {
             console.flush(mut logs)
-            fail console.fatal("Failed to load config", message)
+            fail bad_config(console, message, crash)
         },
     }
+}
+
+/// The original crashes on a wrong pattern.
+priv fn bad_config(console: Console, message: str, crash: bool) -> Quit needs { std.os.Libc, std.sys.Clock } {
+    if !crash { return console.fatal("Failed to load config", message) }
+    write_quietly(2, "panic: $message\n")
+    Quit { code: 2 }
 }
 
 priv fn make_detector(m: Matches, move config: gitleaks.Config, source: [u8], mut console: Console) -> gitleaks.Detector needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, gitleaks.FileSys } fails { Quit } {

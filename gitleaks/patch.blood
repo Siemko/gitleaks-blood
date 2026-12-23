@@ -73,7 +73,7 @@ priv fn Patches.step(mut p: Patches, text: [u8]) -> bool {
 }
 
 /// Go to the next file. False when there is none.
-fn Patches.next(mut p: Patches, text: [u8]) -> bool {
+fn Patches.next(mut p: Patches, text: [u8]) -> bool needs { std.sys.Clock } {
     while !p.broken && !p.eof {
         let found: Option<FileHead> = try { p.next_head(text)? } catch {
             BadPatch { .. } => {
@@ -492,7 +492,7 @@ priv fn Patches.skip_data(mut p: Patches, text: [u8]) -> bool fails { BadPatch }
 }
 
 /// The commit that the text before a file is about. Nothing when it can't be read.
-priv fn read_commit(note: [u8]) -> Option<Commit> {
+priv fn read_commit(note: [u8]) -> Option<Commit> needs { std.sys.Clock } {
     let at: u64 = 0
     let head: [u8] = note[0..0]
     while at < note.len() && head.is_empty() { head = trim_space(next_line(note, mut at) ?? return .None) }
@@ -575,11 +575,21 @@ priv fn read_person(text: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     .Some((trim_space(text[0..open]).to_vec(), trim_space(text[open + 1..close]).to_vec()))
 }
 
-/// A date in any form that git writes, in UTC. Dates without a zone are taken as UTC.
-priv fn read_date(text: [u8]) -> Option<str> {
+/// Seconds since 1970 for a time that a clock here shows.
+priv fn from_local(seconds: i64) -> i64 needs { std.sys.Clock } {
+    let offset = zone_offset(seconds)
+    if offset == 0 { seconds } else { seconds - zone_offset(seconds - offset) }
+}
+
+priv fn zone_offset(seconds: i64) -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.zone_offset(std.time.Timestamp { ns: seconds * 1_000_000_000 }) catch { std.sys.IoError { .. } => 0 }
+}
+
+/// A date in any form that git writes, in UTC.
+priv fn read_date(text: [u8]) -> Option<str> needs { std.sys.Clock } {
     if text.is_empty() { return .Some("0001-01-01T00:00:00Z") }
     let layouts = ["Y-m-d H:M:S z", "Y-m-dTH:M:SZ", "w, D b Y H:M:S z", "Y-m-d", "w b D H:M:S Y z", "w b D H:M:S Y"]
-    for layout in layouts { if read_time(layout, text) is .Some((seconds, _)) { return .Some(show_time(seconds)) } }
+    for layout in layouts { if read_time(layout, text) is .Some((seconds, has_zone)) { return .Some(show_time(if has_zone { seconds } else { from_local(seconds) })) } }
     if read_int(text, 10) is .Some(seconds) { return .Some(show_time(seconds)) }
     let space = std.bytes.find_byte(text, 0, text.len(), ' ')
     if space == 0 || space == text.len() { return .None }
@@ -666,13 +676,11 @@ priv fn read_time(layout: str, text: [u8]) -> Option<(i64, bool)> {
         }
     }
     if at != text.len() { return .None }
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-    let most: i64 = if month == 2 { if leap { 29 } else { 28 } } else if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
-    if day < 1 || day > most { return .None }
+    if day < 1 || day > month_length(year, month) { return .None }
     .Some((days_before(year, month, day) * 86400 + clock - (zone ?? 0), zone.is_some()))
 }
 
-priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
 
 priv fn read_digits(text: [u8]) -> Option<i64> { if is_digit(text[0]) { read_int(text, 10) } else { .None } }
 
@@ -685,6 +693,11 @@ priv fn read_zone(text: [u8], colon: bool) -> Option<i64> {
     if hours > 24 || minutes > 60 { return .None }
     let seconds = hours * 3600 + minutes * 60
     .Some(if text[0] == '-' { 0 - seconds } else { seconds })
+}
+
+fn month_length(year: i64, month: i64) -> i64 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    if month == 2 { if leap { 29 } else { 28 } } else if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
 }
 
 /// Days from 1970 to a date.

@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""Runs the original gitleaks and this one on the same input and compares everything they do:
+output, messages, exit code and reports. The original finds secrets in random order, so both
+sides are sorted first.
+
+    compare/run.py --ref PATH [--new PATH] [--src GITLEAKS_SOURCE] [--seed N] [--count N] [GROUP...]
+"""
+import argparse, base64, csv, io, json, multiprocessing, os, random, re, shutil, string, subprocess, sys, tempfile, urllib.parse
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FORMATS = ["json", "csv", "junit", "sarif"]
+
+class Case:
+    """`setup` are shell commands that run before each program, in a fresh folder."""
+    def __init__(self, argv, files=None, env=None, stdin=b"", setup="", links=(), modes=(), only=None):
+        self.argv, self.files, self.env, self.stdin = argv, files or {}, env or {}, stdin
+        self.setup, self.links, self.modes, self.only = setup, links, modes, only
+
+    def __str__(self):
+        shown = {k: v for k, v in vars(self).items() if v and k != "argv"}
+        return f"gitleaks {' '.join(repr(a) for a in self.argv)}  {str(shown)[:1500]}"
+
+GIT_ENV = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in
+           (("NAME", "Ann Żuk"), ("EMAIL", "ann@example.com"), ("DATE", "2024-03-05T10:20:30+0230"))}
+
+def run(binary, case, home):
+    if os.path.exists(home):
+        subprocess.run(["chmod", "-R", "u+rwx", home], stderr=subprocess.DEVNULL)
+        shutil.rmtree(home)
+    os.makedirs(home + "/w")
+    os.makedirs(home + "/bin")
+    # The help and some messages show the name it was started with.
+    os.symlink(binary, home + "/bin/gitleaks")
+    for name, data in case.files.items():
+        path = os.path.join(home, "w", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f: f.write(data if isinstance(data, bytes) else data.encode())
+    for name, target in case.links: os.symlink(target, os.path.join(home, "w", name))
+    env = {"HOME": home, "PATH": "/opt/homebrew/bin:/usr/bin:/bin", "TERM": "xterm", "TZ": "Europe/Warsaw", "GIT_CONFIG_NOSYSTEM": "1", **GIT_ENV}
+    if case.setup: subprocess.run(["sh", "-ec", case.setup], cwd=home + "/w", env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    for name, mode in case.modes: os.chmod(os.path.join(home, "w", name), mode)
+    env.update(case.env)
+    try:
+        # From a pipe, the original reads whatever is there at the moment.
+        with open(home + "/stdin", "wb") as f: f.write(case.stdin)
+        p = subprocess.run([home + "/bin/gitleaks"] + case.argv, env=env, cwd=home + "/w", stdin=open(home + "/stdin", "rb"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        out, err, code = p.stdout, p.stderr, p.returncode
+    except subprocess.TimeoutExpired:
+        out, err, code = b"", b"", "timeout"
+    subprocess.run(["chmod", "-R", "u+rwx", home], stderr=subprocess.DEVNULL)
+    left = {}
+    for base, dirs, names in os.walk(home + "/w"):
+        if ".git" in dirs: dirs.remove(".git")
+        for n in names:
+            path = os.path.join(base, n)
+            name = os.path.relpath(path, home + "/w")
+            if name in case.files or os.path.islink(path) or not name.startswith("report"): continue
+            with open(path, "rb") as f: left[name] = tidy_report(f.read())
+    return {"code": code, "stdout": tidy_output(out), "stderr": tidy_errors(err), "files": left}
+
+def tidy_errors(err):
+    err = re.sub(rb"\d+:\d\d[AP]M", b"<time>", err)
+    err = re.sub(rb"\) in [\d.]+(\xc2\xb5|m|n)?s", b") in <took>", err)
+    err = re.sub(rb"completed in [\d.]+(\xc2\xb5|m|n)?s", b"completed in <took>", err)
+    # A crash shows where it happened in the Go code.
+    err = re.sub(rb"(?s)(panic: [^\n]*\n).*", rb"\1", err)
+    # The original picks one of these at random.
+    err = re.sub(rb"application/(vnd.ms-powerpoint|vnd.ms-excel|msword)", b"application/<office>", err)
+    err = re.sub(rb"application/(x-unix-archive|vnd.debian.binary-package)", b"application/<ar>", err)
+    lines = err.split(b"<time>")
+    return [lines[0]] + sorted(l for l in lines[1:])
+
+def tidy_output(out):
+    if out[:1] in (b"[", b"{", b"<") or out.startswith(b"RuleID,"): return tidy_report(out)
+    if b"Finding:" not in out: return out
+    return sorted(re.split(rb"(?m)^(?=Finding: )", out))
+
+def tidy_report(data):
+    try:
+        if data.startswith(b"["):
+            found = json.loads(data)
+            # The exact text matters too, so findings are cut out of it instead of written again.
+            parts = re.split(rb"(?m)^ (?=\{)", data)
+            return [len(found)] + sorted(p.rstrip(b",\n]") for p in parts)
+        if data.startswith(b"{"):
+            head, _, rest = data.partition(b'"results": [')
+            return [head] + sorted(p.rstrip(b",\n ]}") for p in re.split(rb"(?m)^    (?=\{)", rest))
+        if data.startswith(b"<"): return sorted(p.replace(b"</testsuite>\n</testsuites>", b"").rstrip() for p in re.split(rb"(?m)^\t\t(?=<testcase )", data))
+        if data.startswith(b"RuleID,"): return sorted(csv.reader(io.StringIO(data.decode("utf8", "surrogateescape"), newline=""))), len(data)
+    except ValueError: pass
+    return data
+
+def check(job):
+    index, case, args = job
+    home = os.path.join(args.work, f"c{os.getpid()}")
+    try: a, b = run(args.ref, case, home), run(args.new, case, home)
+    except subprocess.CalledProcessError as e: return index, f"setup failed: {e.stderr.decode()}"
+    if a == b: return index, None
+    text = [str(case)]
+    for key in a:
+        if a[key] == b[key]: continue
+        x, y = a[key], b[key]
+        if isinstance(x, list) and isinstance(y, list):
+            x, y = [i for i in x if i not in y], [i for i in y if i not in x]
+        text.append(f"  {key}\n    ref {str(x)[:1200]}\n    new {str(y)[:1200]}")
+    return index, "\n".join(text)
+
+# What the cases are made of.
+
+AWS = "AKIAIMNOJVGFDXXXE4OA"
+SAMPLE = f'aws_key = "{AWS}" # <x> & \'q\'\n'
+
+def flag_cases(rng, args):
+    f = {"a.py": SAMPLE}
+    commands = [[], ["dir"], ["file"], ["directory"], ["git"], ["stdin"], ["version"], ["detect"], ["protect"], ["help"], ["completion"]]
+    commands += [["completion", s] for s in ("bash", "zsh", "fish", "powershell")]
+    for c in commands:
+        for more in (["--help"], ["-h"], ["--nope"], ["-x"], ["--exit-code"], ["-c"], ["--=x"], ["---x"], ["-vz"], ["--verbose=maybe"], ["-v=x"], ["--redact=-1"], ["--redact="],
+                     ["--exit-code=a"], ["--max-decode-depth=99999999999999999999"], ["--exit-code", "0x"], ["-l"], ["--version"], ["-hv"], ["-cv", "-h"], ["--no-descriptions", "-h"]):
+            yield Case(c + more, f)
+        yield Case(["help"] + c, f)
+    for c in (["nope"], ["gti"], ["di"], ["GIT"], ["ver"], ["stdn"], ["nope", "--nope"], ["--nope", "nope"], ["-c", "x", "nope"], ["help", "nope"], ["help", "nope", "x"], ["help", "dir", "git"],
+              ["git", "a", "b"], ["version", "x"], ["completion", "bash", "x"], ["completion", "foo"], ["-v"], [""], ["", "dir"], ["--", "dir"], ["-l", "debug"], ["żółw"], ["a b\"c"],
+              ["-l", "nope"], ["dir", "-ż"], ["dir", "--ż"], ["dir", "-'"], ["dir", "--enable-rule", 'a,"b'], ["dir", "--enable-rule", 'a"b'], ["dir", "--enable-rule", '"a"b'],
+              ["completion", "bash"], ["completion", "zsh"], ["completion", "fish"], ["completion", "powershell"], ["completion", "bash", "--no-descriptions"], ["completion", "zsh", "--no-descriptions"],
+              ["completion", "fish", "--no-descriptions"], ["completion", "powershell", "--no-descriptions"]): yield Case(c, f)
+    for v in ("0", "7", "0x10", "0b11", "017", "0o17", "1_0", "300", "-1", "+5", "08", "_1", "1_", "1__0", "0_7", "0x", "0x_f", "9223372036854775807", "9223372036854775808", "-9223372036854775808"):
+        yield Case(["dir", "--exit-code", v, "--no-banner"], f)
+    for v in ("t", "T", "TRUE", "True", "true", "1", "f", "0", "False", "tRUE", "yes", ""): yield Case(["dir", "--no-banner=" + v], f)
+    for v in ("trace", "TRACE", "debug", "info", "warn", "err", "error", "fatal", "nope", ""): yield Case(["dir", "-l", v], f)
+    for more in (["-v"], ["-v", "--no-color"], ["-v", "--redact"], ["-v", "--redact=20"], ["-v", "--redact=0"], ["-v", "--redact=250"], ["--no-banner"], ["a.py"], ["."], ["./"], ["a.py", "b"], [""], ["nope"],
+                 ["-r", "x.foo"], ["-r", "no/x.json"], ["-r", "x"], ["-r", ".json"], ["-r", "x.json", "-f", "nope"], ["-r", "x.json", "-f", " JSON "], ["-f", "csv"], ["-r", "x", "-f", "template"],
+                 ["-r", "x", "-f", "json", "--report-template", "t"], ["-r", "x", "-f", "template", "--report-template", "nope"], ["--enable-rule", "aws-access-token"], ["--enable-rule", "nope"],
+                 ["--enable-rule", "aws-access-token,nope"], ["--enable-rule", "aws-access-token", "--enable-rule=generic-api-key"], ["--enable-rule", ""], ["--max-target-megabytes", "1"], ["--max-decode-depth", "0"],
+                 ["-b", "nope"], ["-b", "a.py"], ["-i", "nope"], ["--ignore-gitleaks-allow"], ["-c", "nope.toml"], ["-c", "a.py"], ["-c", "."], ["--exit-code=0"], ["-l", "trace"], ["-l", "debug", "--no-color"]):
+        yield Case(["dir"] + more, f)
+    for env in ({"NO_COLOR": "1"}, {"CLICOLOR_FORCE": "1"}, {"CLICOLOR": "0"}, {"CLICOLOR_FORCE": "0"}, {"CLICOLOR": "0", "CLICOLOR_FORCE": "1"}): yield Case(["dir", "-v", "-l", "debug"], f, env)
+
+def text_cases(rng, args):
+    """What `--verbose` and the reports make of odd text."""
+    lines = [f"x{'y' * n} {AWS}{' ' * m}z{'w' * m}" for n in (0, 5, 19, 20, 21, 60) for m in (0, 1, 2, 18, 19, 20, 21, 50)]
+    lines += [f"\t\t  {AWS}", f"żółć \"{AWS}\" 日本語日本語日本語日本語", f"\x01\x7f\x00 {AWS} \x1b[0m", f"{AWS}\r", f"a\n\n{AWS}\n\n", f"{AWS} {AWS}", f"{AWS} gitleaks:allow", f"\u2028 {AWS} \u2029<&>\"'\\/",
+              f"<!-- {AWS} -->]]>", f"=cmd {AWS}, \"q\"", f" lead {AWS}", "\ufeff" + AWS, f"\ue000 \U0001f600 {AWS} \U0010ffff \u0085 \u200b"]
+    raw = [l.encode() for l in lines] + [b"\xff\xfe " + AWS.encode() + b" \xc3( \xf0\x9f\x98", b"\xed\xa0\x80 " + AWS.encode()]
+    key = "-----BEGIN RSA PRIVATE KEY-----\n" + "\n".join("MIIEowIBAAKCAQEA" + "abcdefgh" * 6 for _ in range(4)) + "\n-----END RSA PRIVATE KEY-----"
+    raw += [key.encode(), ("  k = '''" + key.replace("\n", "\r\n") + "'''").encode(), ('{"k": "' + key.replace("\n", "\\n") + '"}').encode()]
+    for line in raw:
+        yield Case(["dir", "-v"], {"d/a b.txt": line})
+        yield Case(["dir", "-v", "--redact=30"], {"a.txt": line}, {"CLICOLOR_FORCE": "1"})
+        for f in FORMATS: yield Case(["dir", "-r", "-", "-f", f, "--no-banner"], {"ż/a,b.txt": line})
+    for f in FORMATS:
+        yield Case(["dir", "-r", "report." + f, "-f", f], {"a.txt": "nothing"})
+        yield Case(["dir", "-r", "report." + f, "-f", f], {"a.txt": SAMPLE, "b/c.txt": SAMPLE * 2, "x.p12": "x"})
+
+def config_cases(rng, args):
+    """The configs of gitleaks' own tests, and some that are wrong."""
+    sample = {"a.py": SAMPLE + 'token = "ghp_xK3m9QpL7vRt2WzY8nBc5DfG1hJk4sA6eU0i"\npassword: 5up3r-S3cret-Pa55word\n'}
+    folder = os.path.join(args.src, "testdata", "config")
+    for base, _, names in os.walk(folder):
+        for n in sorted(names):
+            with open(os.path.join(base, n)) as f: text = f.read()
+            yield Case(["dir", "-v", "-l", "debug", "-c", ".c.toml"], {".c.toml": text, **sample})
+            yield Case(["dir", "-l", "trace"], {".gitleaks.toml": text, **sample})
+    rule = '[[rules]]\nid = "r"\nregex = \'\'\'AKIA[A-Z0-9]+\'\'\'\n'
+    texts = ["", "x", "title = 1", "[extend]\nuseDefault = true", "[extend]\nuseDefault = true\ndisabledRules = ['aws-access-token']", "[extend]\npath = 'nope.toml'", "[extend]\npath = 'b.toml'", "[[rules]]\nid='x'",
+             rule, rule + "keywords = ['akia']", rule + "keywords = 'akia,b'", rule + "keywords = ['nope']", rule + "entropy = 9", rule + "entropy = '3'", rule + "entropy = 'x'", rule + "secretGroup = 3", rule + "secretGroup = -1",
+             rule + "path = 'a.py'", rule + "path = 'b'", "[[rules]]\nid='p'\npath='a.*'", rule + "tags = ['a', 'b c']", rule + rule, rule + "[rules.allowlist]\nregexes=['AKIA']", rule + "[[rules.allowlists]]\nregexes=['AKIA']",
+             rule + "[[rules.allowlists]]\nregexTarget='line'\nregexes=['aws']", rule + "[[rules.allowlists]]\nregexTarget='match'\nstopwords=['imno']", rule + "[[rules.allowlists]]\ncondition='AND'\nregexes=['AKIA']\npaths=['b']",
+             rule + "[[rules.allowlists]]\ncondition='AND'\nregexes=['AKIA']\npaths=['a']", rule + "[[rules.allowlists]]", rule + "[[rules.allowlists]]\ncondition='x'\npaths=['a']", rule + "[[rules.allowlists]]\nregexTarget='x'\npaths=['q']",
+             rule + "[allowlist]\npaths=['a.py']", rule + "[[allowlists]]\npaths=['a.py']", rule + "[[allowlists]]\ntargetRules=['r']\npaths=['a.py']", rule + "[[allowlists]]\ntargetRules=['nope']\npaths=['a.py']",
+             rule + "[allowlist]\npaths=['a']\n[[allowlists]]\npaths=['b']", rule.replace("'''AKIA", "'''(AKIA"), rule.replace("'''AKIA", "'''(?<x>AKIA)"), rule.replace("'''AKIA", "'''(?=AKIA)"), rule.replace("'''AKIA", "'''\\\\pX"),
+             'minVersion = "v9.0.0"\n' + rule, 'minVersion = "8.0.0"\n' + rule, 'minVersion = "x"\n' + rule, 'minVersion = ""\n' + rule, "[[rules]]\nregex='x'", "[[rules]]\ndescription='d'\nregex='x'", rule + "skipReport = true",
+             rule + "[[rules.required]]\nid='r'", rule + "[[rules.required]]\nid='q'", rule + "[[rules.required]]\nid='q'\nwithinLines=3\n[[rules]]\nid='q'\nregex='aws'", rule + "[[rules.required]]\nid='q'\nwithinColumns=3\n[[rules]]\nid='q'\nregex='aws'",
+             "RULES = 1", rule.upper().replace("AKIA", "AKIA"), "[[rules]]\nid = 5\nregex = 'x'", "[rules]\nid='x'\nregex='AKIA.*'", "[[rules]]\nid='x'\nregex='AKIA.*'\nkeywords=5", "a = [1,", "\ufeff" + rule, "a = 1\na = 2"]
+    for t in texts:
+        yield Case(["dir", "-v", "-l", "debug"], {".gitleaks.toml": t, "b.toml": rule.replace('"r"', '"b"'), **sample})
+        yield Case(["dir", "-c", "c.toml", "-l", "trace"], {"c.toml": t, "b.toml": rule.replace('"r"', '"b"'), **sample})
+        yield Case(["dir", "-l", "debug"], {"b.toml": rule.replace('"r"', '"b"'), **sample}, {"GITLEAKS_CONFIG_TOML": t})
+        yield Case(["stdin", "-r", "-", "-f", "sarif"], {".gitleaks.toml": t, "b.toml": rule, **sample}, stdin=SAMPLE.encode())
+    yield Case(["dir", "-l", "debug"], {"c.toml": rule, **sample}, {"GITLEAKS_CONFIG": "c.toml"})
+    yield Case(["dir", "-l", "debug"], sample, {"GITLEAKS_CONFIG": "nope.toml"})
+    yield Case(["dir", "-l", "debug"], {".gitleaks.json": rule, ".gitleaks.toml": "x", **sample})
+    yield Case(["dir", "-l", "debug"], {".gitleaks.toml/x": rule, **sample})
+    yield Case(["dir", "-l", "debug", "a.py"], {".gitleaks.toml": rule, **sample})
+
+def file_cases(rng, args):
+    """Folders, links, rights, ignored findings and baselines."""
+    f = {"b/a.py": SAMPLE, "b-c": SAMPLE, "b/z/q": SAMPLE, "a.txt": "", "x.browser.js": SAMPLE, "c.png": SAMPLE, "node_modules/x.js": SAMPLE, ".git/config": SAMPLE, "d.bin": b"\x7fELF" + b"\0" * 60 + SAMPLE.encode()}
+    links = [("l", "b/a.py"), ("ld", "b"), ("broken", "nope"), ("loop", "loop"), ("up", "../w/b-c")]
+    for more in ([], ["--follow-symlinks"], ["b"], ["./b/"], ["b/../b"], ["l"], ["ld"], ["ld/"], ["l", "--follow-symlinks"], ["ld", "--follow-symlinks"], ["broken", "--follow-symlinks"], ["b//a.py"]):
+        yield Case(["dir", "-l", "trace", "-v"] + more, f, links=links)
+        yield Case(["dir", "-r", "-", "-f", "json"] + more, f, links=links)
+        yield Case(["detect", "--no-git", "-l", "debug", "-s"] + (more if more and more[0] != "--follow-symlinks" else ["."] + more), f, links=links)
+    yield Case(["dir", "-l", "debug"], f, modes=[("b/a.py", 0), ("b/z", 0)])
+    yield Case(["dir"], f, modes=[("b/a.py", 0), ("b/z", 0)])
+    yield Case(["dir", "--max-target-megabytes", "1", "-l", "debug"], {"big": SAMPLE + "x\n" * 700_000, "small": SAMPLE})
+    mark = "b/a.py:aws-access-token:1"
+    for text in (mark, "#" + mark, "  " + mark + " \n", mark + "\r\nx", "b\\a.py:aws-access-token:1", "0123456:" + mark, "a:b", "a:b:c:d:e", "", "b-c:aws-access-token:1\n" + mark):
+        yield Case(["dir", "-l", "debug"], {".gitleaksignore": text, **f})
+        yield Case(["dir", "b"], {".gitleaksignore": text, **f})
+        yield Case(["dir", "-i", "ig"], {"ig": text, **f})
+        yield Case(["dir", "-i", "ig", "-l", "debug"], {"ig/.gitleaksignore": text, "ig/x": "", **f})
+    entry = {"RuleID": "aws-access-token", "Description": "Identified a pattern that may indicate AWS credentials, risking unauthorized cloud resource access and data breaches on AWS platforms.",
+             "StartLine": 1, "EndLine": 1, "StartColumn": 12, "EndColumn": 31, "Match": AWS, "Secret": AWS, "File": "b/a.py", "SymlinkFile": "", "Commit": "", "Entropy": 3.6464393,
+             "Author": "", "Email": "", "Date": "", "Message": "", "Tags": [], "Fingerprint": mark}
+    for text in ([entry], [], None, [{**entry, "StartLine": 2}], [{**entry, "Entropy": 1}], [{**entry, "Secret": "x"}], [{**entry, "Extra": 1}], {}, [1], [None], [{"RuleID": 1}], "x"):
+        yield Case(["dir", "-b", "base.json", "-l", "debug"], {"base.json": json.dumps(text), **f})
+        yield Case(["dir", "-b", "base.json", "--redact"], {"base.json": json.dumps(text), **f})
+    yield Case(["dir", "-b", "base.json"], {"base.json": "[", **f})
+    yield Case(["dir", "../w", "-b", "base.json", "-l", "debug"], {"base.json": json.dumps([entry]), **f})
+    with tempfile.TemporaryDirectory(): pass
+    for name in ("a.gz", "a.tar.gz", "A.ZIP", "a.b.brx", "x.s2x", "x.lz", "x.lzz", "x.mz", "x.7zz", "x.zstd", "xzip", ".br", "a.xz/b", "q.rar"):
+        yield Case(["dir", "-l", "trace"], {name: SAMPLE})
+    heads = [b"\x00asm\x01\x00\x00\x00", b"dex\n" + b"\0" * 32 + b"p" + b"\0" * 9, b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"BM", b"wOFF\0\1\0\0", b"OTTO\0", b"\xd0\xcf\x11\xe0", b"PK\3\4", b"PK\3\4" + b"\0" * 26 + b"word/", b"Rar!\x1a\7\0",
+             b"\x1f\x8b\x08", b"\x1f\xa0", b"BZh", b"7z\xbc\xaf'\x1c", b"\xfd7zXZ\0", b"%PDF", b"%!", b"%!PS", b"MZ", b"MSCF", b"ISc(", b"CWS", b"FWS", b"Cr24", b"{\\rtf", b"SQLi", b"NES\x1a", b"!<arch>", b"!<arch>\ndebian-binary", b"LZIP",
+             b"\xed\xab\xee\xdb" + b"\0" * 96, b"\x7fELF", b"\x7fELF" + b"\0" * 60, b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"(\xb5/\xfd", b"P*M\x18\2\0\0\0ab(\xb5/\xfd", b"\0" * 257 + b"ustar", b"\0" * 128 + b"DICM",
+             b"ID3", b"RIFFxxxxWAVE", b"RIFFxxxxWEBP", b"II*\0", b"MM\0*", b"8BPS", b"\0\0\1\0", b"\x1aE\xdf\xa3aaaB\x82aw", b"\x1aE\xdf\xa3B\x82\x88matroska", b"\0\0\0\x18ftypisom", b"\0\0\0\x18ftypheic" + b"\0" * 20, b"OggS", b"fLaC", b"#!AMR\n", b"FORMxxxxAIFF",
+             b"\0\0\1\xba", b"\xff\xf1", b"MThd", b"#!/bin/sh", b"\0", b"M", b"P"]
+    for h in heads:
+        for gap in (b"", b" ", b"\n", b"\0" * 80 + b" "): yield Case(["dir", "-l", "debug"], {"a": h + gap + SAMPLE.encode()})
+
+def stdin_cases(rng, args):
+    for text in (b"", b"\n", SAMPLE.encode(), b"x" * 99_990 + SAMPLE.encode(), b"\x7fELF" + b"\0" * 60 + SAMPLE.encode(), b"\xff" + SAMPLE.encode()):
+        for argv in (["stdin", "-v"], ["detect", "--pipe", "-l", "debug"], ["detect", "--pipe", "--no-git"], ["stdin", "x", "-r", "-", "-f", "json"], ["stdin", "-l", "trace"]): yield Case(argv, stdin=text)
+
+REPO = "git init -q -b main .\ngit add -A\ngit commit -q -m 'first: add <things>' -m 'Body one\nbody two\n\n\nbody three'\n"
+
+def git_cases(rng, args):
+    f = {"a.py": SAMPLE, "dir/ż \"q\".txt": SAMPLE, "sp ace.md": "one\ntwo\n" + SAMPLE, "no-end": SAMPLE.rstrip("\n"), "x.p12": b"\0\1", "tab\tname": SAMPLE, "a.tar.gz": b"\0\1\2", "commit.bin": b"\0commit"}
+    more = REPO + f"""
+printf 'x\\nkey = {AWS[:-1]}B\\ny\\n' >> a.py; git commit -qam "$(printf '  odd title \\n  second line \\n\\n  indented\\n   more\\n\\ncommit abc\\ndiff --git a/x b/x\\n@@ -1 +1 @@\\n')"
+git mv a.py moved.py; git commit -qm 'move it'
+git rm -q 'sp ace.md'; git commit -qm 'remove'
+chmod +x moved.py; git add -A; git commit -qm 'mode'
+: > empty; git add -A; git commit -qm 'empty'
+git checkout -q -b side HEAD~2; echo 'k = {AWS[:-1]}C' > side.txt; git add -A; git commit -q --author 'No Mail <>' -m ''  --allow-empty-message
+git checkout -q main; git merge -q --no-edit side
+rm no-end; ln -s moved.py no-end; git add -A; git commit -qm 'to link' --date '2001-02-03T04:05:06-1130'
+"""
+    dirty = more + f"echo 'k = {AWS[:-1]}D' >> moved.py; echo 'k = {AWS[:-1]}E' > new.txt; git add new.txt; echo 'k = {AWS[:-1]}F' >> new.txt\n"
+    logs = ["--all", "-1", "HEAD~2..HEAD", "--nope", "'--all'", "--all --pretty=fuller", "--pretty=short", "--pretty=oneline", "--pretty=medium --date=iso", "--date=iso-strict", "--date=rfc", "--date=short", "--date=unix", "--date=raw", "--date=relative", "--decorate",
+            "-U3 --all", "--all -m", "--all -c", "--binary --all", "--stat -p", "--no-renames --all", "nope", "-- moved.py", "--reverse --all", "--format=%H%n%B", "--format=commit%n%B", "--all  -p", "--word-diff", "--all --graph", "--color"]
+    for setup in (REPO, more, dirty):
+        for argv in (["git"], ["git", "-v", "-l", "debug"], ["git", "-l", "trace"], ["git", "."], ["detect"], ["detect", "-v", "-s", "."], ["git", "--staged", "-v"], ["git", "--pre-commit", "-v"], ["git", "--pre-commit", "--staged", "-r", "-", "-f", "json"], ["protect"],
+                     ["protect", "--staged", "-v"], ["git", "../w/dir"], ["git", "--platform", "github"], ["git", "--platform", "nope"], ["git", "--platform", "none", "-v"], ["git", "nope"], ["git", "-r", "-", "-f", "json"], ["git", "-r", "-", "-f", "sarif"],
+                     ["git", "-r", "-", "-f", "csv"], ["git", "-r", "-", "-f", "junit"]): yield Case(argv, f, setup=setup)
+    for l in logs: yield Case(["git", "-r", "-", "-f", "json", "--log-opts", l], f, setup=more)
+    urls = ["git@github.com:o/r.git", "https://github.com/o/r", "https://user:pw@gitlab.com/o/r.git", "https://dev.azure.com/o/p/_git/r", "https://codeberg.org/o/r", "git@bitbucket.org:o/r.git", "ssh://git@github.com:22/o/r.git", "https://GitHub.com:443/o/r", "/tmp/x", "../x",
+            "git@example.com:22/o/r.git", "host:path", "git@ho_st:o/r", "https://github.com/a b/c", "https://github.com/%zz", "file:///x/y", "https://github.com:x/y", "https://github.com/o/r?q#f", "http://[::1]:80/x", "https://gitea.com/o/ż"]
+    for u in urls:
+        for p in ([], ["--platform", "gitlab"], ["--platform", "azuredevops"], ["--platform", "gitea"], ["--platform", "bitbucket"], ["--platform", "GitHub"]):
+            if p and u not in urls[:2]: continue
+            yield Case(["git", "-v", "-l", "debug"] + p, f, setup=more + f"git remote add origin '{u}'\n")
+    for argv in (["git"], ["detect", "-l", "debug"], ["git", "--staged"], ["protect"], ["git", "a.py"]):
+        yield Case(argv, f)
+        yield Case(argv, f, setup="git init -q -b main .")
+    yield Case(["git", "-v"], f, setup=more + "git log --format=%H | sed 's/$/:a.py:aws-access-token:1/' > .gitleaksignore")
+    yield Case(["git"], f, setup=more + "printf '[extend]\\nuseDefault = true\\n[allowlist]\\ncommits = [\"%s\"]\\n' $(git rev-list HEAD | tail -1 | tr a-f A-F) > .gitleaks.toml")
+    yield Case(["git"], f, {"PATH": "/nope"}, setup=more)
+
+# Random text that rules are likely to match.
+
+def load_rules(args):
+    import tomllib
+    with open(os.path.join(args.src, "config", "gitleaks.toml"), "rb") as f: return tomllib.load(f)["rules"]
+
+def grow(rng, tree, wide):
+    """Some text that a parsed pattern matches."""
+    import re._constants as c
+    out = ""
+    for op, arg in tree:
+        if op == c.LITERAL: out += chr(arg)
+        elif op == c.NOT_LITERAL: out += rng.choice([x for x in "ab1 -" if ord(x) != arg])
+        elif op == c.ANY: out += rng.choice("ab =:\"'")
+        elif op == c.IN: out += pick(rng, arg)
+        elif op == c.BRANCH: out += grow(rng, rng.choice(arg[1]), wide)
+        elif op == c.SUBPATTERN: out += grow(rng, arg[3], wide)
+        elif op in (c.MAX_REPEAT, c.MIN_REPEAT):
+            lo, hi, body = arg
+            hi = min(hi, lo + wide)
+            for _ in range(rng.choice([lo, hi, rng.randint(lo, hi)])): out += grow(rng, body, wide)
+        elif op == c.AT: pass
+    return out
+
+def pick(rng, items):
+    import re._constants as c
+    if items and items[0][0] == c.NEGATE:
+        return rng.choice([x for x in string.ascii_letters + string.digits + " \n=\"'-_" if x not in "`\"';"] )
+    op, arg = rng.choice(items)
+    if op == c.LITERAL: return chr(arg)
+    if op == c.RANGE: return chr(rng.randint(*arg))
+    kind = str(arg)
+    if "DIGIT" in kind: return rng.choice(string.digits)
+    if "SPACE" in kind: return rng.choice(" \t\n\r" if "NOT" not in kind else "ax")
+    return rng.choice(string.ascii_letters + string.digits + "_" if "NOT" not in kind else " -=")
+
+def samples(args):
+    import re._parser as parser
+    out = []
+    for r in load_rules(args):
+        if "regex" not in r: continue
+        text = r["regex"].replace("(?-i:", "(?:").replace("\\z", "$").replace("[[:alnum:]]", "[a-zA-Z0-9]")
+        text = re.sub(r"(?<!^)\(\?i\)", "", text)
+        try: out.append((r["id"], parser.parse(text)))
+        except re.error: pass
+    return out
+
+def disguise(rng, text):
+    """Encode some of the text."""
+    how = rng.randrange(9)
+    raw = text.encode()
+    if how == 0: return base64.b64encode(raw).decode()
+    if how == 1: return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    if how == 2: return raw.hex()
+    if how == 3: return urllib.parse.quote(text, safe="")
+    if how == 4: return "".join(f"%{b:02x}" for b in raw)
+    if how == 5: return "".join(f"\\u{ord(ch):04x}" for ch in text if ord(ch) < 65536)
+    if how == 6: return " ".join(f"U+{ord(ch):04X}" for ch in text if ord(ch) < 65536)
+    if how == 7: return disguise(rng, disguise(rng, text))
+    return "".join(f"%{ord(ch):02X}" if rng.random() < .3 and ord(ch) < 128 else ch for ch in text)
+
+GLUE = [" ", "\n", "\n\n", " = ", ": ", '"', "'", "\t", "\r\n", ";", ",", "\\n", "%", "=", "ſ", "K", "İ", "é", "\u2028", "x", "&", "/", "gitleaks:allow", "EXAMPLE", "password", "secret_key", "\0", "`"]
+
+def random_text(rng, rules):
+    out = b""
+    for _ in range(rng.randint(1, 12)):
+        text = grow(rng, rng.choice(rules)[1], rng.choice([0, 3, 40])) if rng.random() < .75 else "".join(rng.choice(string.ascii_letters + string.digits + "+/=-_") for _ in range(rng.randint(1, 60)))
+        if rng.random() < .3: text = disguise(rng, text)
+        if rng.random() < .15:
+            at = rng.randrange(len(text) + 1)
+            text = text[:at] + rng.choice(GLUE) + text[at + rng.randint(0, 2):]
+        if rng.random() < .1: text = text.swapcase()
+        out += text.encode("utf8", "surrogatepass")
+        for _ in range(rng.randint(0, 3)): out += rng.choice(GLUE).encode()
+        if rng.random() < .04: out += bytes(rng.randrange(256) for _ in range(rng.randint(1, 4)))
+    return out
+
+def random_cases(rng, args):
+    rules = samples(args)
+    names = ["a.txt", "b/c.py", "d.tf", "e.yaml", "f.md", "nuget.config", "g.kt", "h.json", "i.ipynb", "values.yml", "x.p12"]
+    for _ in range(args.count):
+        files = {}
+        for name in rng.sample(names, rng.randint(1, 5)):
+            text = b"".join(random_text(rng, rules) for _ in range(rng.randint(1, 8)))
+            # Long enough to be read in chunks.
+            if rng.random() < .1:
+                gap = rng.choice([b"\n", b"\n\n", b" \n", b"word ", b"\r\n\r\n", b"  "])
+                text += gap * (rng.randint(95_000, 103_000) // len(gap)) + random_text(rng, rules) + gap * rng.randint(0, 30_000) + random_text(rng, rules)
+            files[name] = text
+        argv = ["dir", "-r", "-", "-f", rng.choice(FORMATS), "--no-banner"]
+        kind = rng.random()
+        setup = ""
+        if kind < .15: argv += ["--max-decode-depth", str(rng.randint(0, 3))]
+        elif kind < .3: argv = ["dir", "-v", "-l", rng.choice(["debug", "trace"])]
+        elif kind < .5:
+            argv[0] = "git"
+            setup = "git init -q -b main .\n" + "".join(f"git add '{n}'; git commit -qm 'add {n}'\n" for n in files)
+        if rng.random() < .1: argv += [f"--redact={rng.randint(0, 110)}"]
+        yield Case(argv, files, setup=setup)
+
+GROUPS = {"flags": flag_cases, "text": text_cases, "config": config_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "random": random_cases}
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("groups", nargs="*", metavar="GROUP")
+    p.add_argument("--ref", required=True)
+    p.add_argument("--new", default=os.path.join(ROOT, "build", "gitleaks"))
+    p.add_argument("--src", default=os.path.join(ROOT, "upstream"))
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--count", type=int, default=2000)
+    p.add_argument("--show", type=int, default=10)
+    args = p.parse_args()
+    args.ref, args.new, args.src = map(os.path.abspath, (args.ref, args.new, args.src))
+    args.work = os.path.realpath(tempfile.mkdtemp(prefix="gitleaks-compare-"))
+    failed = 0
+    try:
+        with multiprocessing.Pool() as pool:
+            for name in args.groups or GROUPS:
+                jobs = ((i, c, args) for i, c in enumerate(GROUPS[name](random.Random(f"{args.seed}{name}"), args)))
+                total = bad = 0
+                for _, problem in pool.imap(check, jobs, 4):
+                    total += 1
+                    if problem:
+                        bad += 1
+                        if bad <= args.show: print(problem)
+                failed += bad
+                print(f"{name}: {total - bad} of {total} the same", flush=True)
+    finally: shutil.rmtree(args.work, ignore_errors=True)
+    sys.exit(failed > 0)
+
+if __name__ == "__main__": main()

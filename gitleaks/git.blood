@@ -52,6 +52,8 @@ priv struct GitOutcome {
     logs: Vec<Log>
     commits: Vec<str>
     errors: str
+    /// The exit code of git.
+    code: u8
     /// Whether everything after this is lost.
     broken: bool
 }
@@ -62,7 +64,7 @@ priv struct GitWorker {
 }
 
 /// Run git and take all of its output.
-fn run_git(args: Vec<str>, folder: str, mut out: std.bytes.Bytes) -> GitRun needs { std.sys.Process } {
+fn run_git(args: Vec<str>, folder: str, mut out: std.bytes.Bytes) -> GitRun needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let command = std.sys.command("git")
     for arg in args { std.sys.arg(mut command, arg) }
     if folder != "." { command.cwd = folder.clone() }
@@ -74,7 +76,14 @@ fn run_git(args: Vec<str>, folder: str, mut out: std.bytes.Bytes) -> GitRun need
         } catch { std.sys.IoError { kind, .. } => io_reason(kind) }
         let end = std.sys.IoChild.close(move child)?
         GitRun { code: exit_code(end.status), errors: end.stderr, problem }
-    } catch { std.sys.IoError { kind, .. } => GitRun { code: 1, errors: "", problem: spawn_problem(kind) } }
+    } catch { std.sys.IoError { kind, .. } => {
+        let problem = spawn_problem(kind)
+        if std.sys.which("git", .AllowScripts) is .Some(program) {
+            let state = try { std.os.stat_bytes(std.bytes.of_str(folder))? } catch { std.os.Errno { code } => return GitRun { code: 1, errors: "", problem: "chdir $folder: ${go_errno(code)}" } }
+            problem = "fork/exec $program: ${if is_folder(state) { io_reason(kind) } else { "not a directory" }}"
+        }
+        GitRun { code: 1, errors: "", problem }
+    } }
 }
 
 priv fn git_options(input: bool) -> std.sys.SpawnOptions {
@@ -98,7 +107,7 @@ priv fn exit_code(status: std.sys.Exit) -> u8 {
 pub struct NoGit { pub message: str }
 
 /// Scan the repository at `source`.
-pub fn Detector.scan_git(d: Detector, source: [u8], scope: GitScope, move logs: Logs) -> Scan needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs } fails { NoGit } {
+pub fn Detector.scan_git(d: Detector, source: [u8], scope: GitScope, move logs: Logs) -> Scan needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { NoGit } {
     let level = logs.level
     let folder = std.text.from_utf8_lossy(clean_path(source))
     let args: Vec<str> = ["-C", folder.clone()]
@@ -137,7 +146,7 @@ pub fn Detector.scan_git(d: Detector, source: [u8], scope: GitScope, move logs: 
         let list = std.bytes.Bytes.new()
         let run = run_git(["-C", folder.clone(), "rev-list", "--all"], ".", mut list)
         if run.code != 0 || !run.problem.is_empty() {
-            all.push(GitOutcome { order: 0, part: 0, findings: [], logs: [], commits: [], errors: run.errors, broken: true })
+            all.push(GitOutcome { order: 0, part: 0, findings: [], logs: [], commits: [], errors: run.errors, code: run.code, broken: true })
         }
         begin = split_commits(list.view_of(), cores)
         let last = args.len() - 3
@@ -173,13 +182,17 @@ pub fn Detector.scan_git(d: Detector, source: [u8], scope: GitScope, move logs: 
 priv fn Detector.finish_git(d: Detector, move all: Vec<GitOutcome>, shown: str, mut scan: Scan) {
     let commits = Set.new<str>()
     let failed = false
+    let aborted: u8 = 0
     for o in move all {
-        let GitOutcome { findings, logs, commits: seen, errors, broken, .. } = move o
+        let GitOutcome { findings, logs, commits: seen, errors, code, broken, .. } = move o
         scan.logs.list.append_move(move logs)
         d.keep(move findings, mut scan)
         for sha in seen { commits.insert(sha.clone()) }
-        for line in errors.split("\n") {
-            if line.is_empty() { continue }
+        let lines = errors.split("\n")
+        for i in 0..lines.len() {
+            if i + 1 == lines.len() && lines[i].is_empty() { continue }
+            let line = lines[i].clone()
+            if line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
             let harmless = line.contains("exhaustive rename detection was skipped") || line.contains("inexact rename detection was skipped")
                 || line.contains("you may want to set your diff.renameLimit") || line.contains("See \"git help gc\" for manual housekeeping")
                 || line.contains("Auto packing the repository in background for optimum performance")
@@ -188,9 +201,13 @@ priv fn Detector.finish_git(d: Detector, move all: Vec<GitOutcome>, shown: str, 
                 failed = true
             }
         }
+        if code != 0 { aborted = code }
         if broken { break }
     }
     if failed { scan.logs.say(.Error, "", [("error", Field.Text { text: "stderr is not empty" })]) }
+    if aborted != 0 {
+        scan.logs.say(.Debug, "command aborted", [("error", Field.Text { text: "exit status $aborted" }), ("cmd", Field.Text { text: shown.clone() })])
+    }
     scan.commits = commits.len()
     scan.logs.say(.Info, "${scan.commits} commits scanned.", [])
     scan.logs.say(.Debug, "Note: this number might be smaller than expected due to commits with no additions", [])
@@ -220,7 +237,7 @@ priv fn split_commits(list: [u8], cores: u64) -> Vec<GitJob> {
     out
 }
 
-priv fn Detector.work_on_git(d: Detector, board: GitBoard, level: Level) -> (Vec<GitOutcome>, u64) needs { std.sys.Process } {
+priv fn Detector.work_on_git(d: Detector, board: GitBoard, level: Level) -> (Vec<GitOutcome>, u64) needs { std.sys.Process, std.sys.Clock } {
     let w = GitWorker { scanner: d.scanner(level), out: [] }
     while !board.done.is_set() {
         let .Some(job) = board.jobs.with(|mut list| -> Option<GitJob> { (try list.pop()).ok() }) else {
@@ -240,11 +257,11 @@ priv fn Detector.work_on_git(d: Detector, board: GitBoard, level: Level) -> (Vec
 }
 
 /// Run git and scan its output while it comes in.
-priv fn Detector.run_and_scan(d: Detector, mut w: GitWorker, board: GitBoard, order: u64, commits: [u8]) needs { std.sys.Process } {
+priv fn Detector.run_and_scan(d: Detector, mut w: GitWorker, board: GitBoard, order: u64, commits: [u8]) needs { std.sys.Process, std.sys.Clock } {
     let command = std.sys.command("git")
     for arg in board.args { std.sys.arg(mut command, arg) }
     let part: u64 = 0
-    let end = GitOutcome { order, part: 0, findings: [], logs: [], commits: [], errors: "", broken: false }
+    let end = GitOutcome { order, part: 0, findings: [], logs: [], commits: [], errors: "", code: 0, broken: false }
     try {
         let child = std.sys.spawn_io(command, git_options(!commits.is_empty()))?
         let text = std.bytes.Bytes.with_capacity(2 * PIECE)
@@ -267,7 +284,8 @@ priv fn Detector.run_and_scan(d: Detector, mut w: GitWorker, board: GitBoard, or
         d.scan_patch(mut w, text.view_of(), order, part)
         let done = std.sys.IoChild.close(move child)?
         end.errors = done.stderr
-        end.broken = exit_code(done.status) != 0 || !problem.is_empty()
+        end.code = exit_code(done.status)
+        end.broken = end.code != 0 || !problem.is_empty()
     } catch {
         std.sys.IoError { kind, .. } => {
             end.errors = spawn_problem(kind)
@@ -320,12 +338,18 @@ priv fn Cuts.cut(mut c: Cuts, mut text: std.bytes.Bytes, has_commits: bool) -> O
 }
 
 /// Scan a piece of git's output.
-priv fn Detector.scan_patch(d: Detector, mut w: GitWorker, text: [u8], order: u64, part: u64) {
+priv fn Detector.scan_patch(d: Detector, mut w: GitWorker, text: [u8], order: u64, part: u64) needs { std.sys.Clock } {
     let patches = Patches.new(text)
     let findings: Vec<Finding> = []
     let commits: Vec<str> = []
     while patches.next(text) {
-        if patches.is_deleted || patches.is_binary { continue }
+        if patches.is_deleted { continue }
+        if patches.is_binary {
+            if packing_of(patches.name) is .Some(_) {
+                w.scanner.logs.say(.Trace, "skipping archive: exceeds max archive depth", [text_field("path", patches.name), plain_field("max_archive_depth", "0")])
+            }
+            continue
+        }
         let origin = Origin { file: std.mem.take(mut patches.name), symlink: [], commit: patches.commit.clone() }
         if origin.commit is .Some(c) && !c.sha.is_empty() {
             if w.scanner.logs.wants(.Trace) {
@@ -341,5 +365,5 @@ priv fn Detector.scan_patch(d: Detector, mut w: GitWorker, text: [u8], order: u6
     }
     let logs = std.mem.replace(mut w.scanner.logs.list, [])
     if findings.is_empty() && logs.is_empty() && commits.is_empty() && !patches.broken { return }
-    w.out.push(GitOutcome { order, part, findings, logs, commits, errors: "", broken: patches.broken })
+    w.out.push(GitOutcome { order, part, findings, logs, commits, errors: "", code: 0, broken: patches.broken })
 }

@@ -112,7 +112,7 @@ pub struct Matches {
 pub fn Matches.bytes(m: Matches, name: str) -> Vec<u8> { m.values.lookup(name) ?? [] }
 pub fn Matches.text(m: Matches, name: str) -> str { std.text.from_utf8_lossy(m.bytes(name)) }
 pub fn Matches.has(m: Matches, name: str) -> bool { m.text(name) == "true" }
-pub fn Matches.int(m: Matches, name: str) -> i64 { parse_int(m.text(name)).value }
+pub fn Matches.int(m: Matches, name: str) -> i64 { gitleaks.parse_int(m.text(name)).value }
 
 /// Whether an argument is a flag that takes the next argument.
 priv fn takes_next(flags: Vec<Flag>, arg: [u8]) -> bool {
@@ -269,10 +269,10 @@ pub fn Matches.set(mut m: Matches, at: u64, value: [u8]) fails { Misuse } {
             "1" | "t" | "T" | "TRUE" | "true" | "True" | "0" | "f" | "F" | "FALSE" | "false" | "False" => "",
             _ => "strconv.ParseBool: parsing ${gitleaks.quoted(value)}: invalid syntax",
         },
-        .Int => parse_int(text).problem("ParseInt", text),
+        .Int => gitleaks.parse_int(text).problem("ParseInt", text),
         .Uint => {
             if text.starts_with("-") || text.starts_with("+") { "strconv.ParseUint: parsing ${gitleaks.quoted(value)}: invalid syntax" } else {
-                parse_int(text).problem("ParseUint", text)
+                gitleaks.parse_int(text).problem("ParseUint", text)
             }
         },
         .List => try {
@@ -292,68 +292,6 @@ pub fn Matches.set(mut m: Matches, at: u64, value: [u8]) fails { Misuse } {
     }
     let kept = if m.flags[at].kind == .Bool { std.bytes.of_str(if text.starts_with("1") || std.text.lower(text).starts_with("t") { "true" } else { "false" }) } else { value.to_vec() }
     m.values.insert(name, kept)
-}
-
-@derive(Copy, Eq)
-pub enum Flaw { None, Syntax, Range }
-
-pub struct Number { value: i64, flaw: Flaw }
-
-pub fn Number.problem(n: Number, call: str, text: str) -> str {
-    match n.flaw {
-        .None => "",
-        .Syntax => "strconv.$call: parsing ${gitleaks.quoted(std.bytes.of_str(text))}: invalid syntax",
-        .Range => "strconv.$call: parsing ${gitleaks.quoted(std.bytes.of_str(text))}: value out of range",
-    }
-}
-
-/// Go's `strconv.ParseInt` with base 0: takes `0x1f`, `0b1`, `0o7`, `017` and `1_000`.
-priv fn parse_int(text: str) -> Number {
-    let bad = Number { value: 0, flaw: .Syntax }
-    let b = std.bytes.of_str(text)
-    let at: u64 = 0
-    let negative = false
-    if at < b.len() && (b[at] == '-' || b[at] == '+') {
-        negative = b[at] == '-'
-        at += 1
-    }
-    if at == b.len() { return bad }
-    let base: u64 = 10
-    // Whether a digit or the prefix is right before, so that `_` may follow.
-    let ready = false
-    if b[at] == '0' && b.len() > at + 1 {
-        let mark = b[at + 1] | 0x20
-        if b.len() > at + 2 && (mark == 'x' || mark == 'b' || mark == 'o') {
-            base = if mark == 'x' { 16 } else if mark == 'b' { 2 } else { 8 }
-            at += 2
-        } else {
-            base = 8
-            at += 1
-        }
-        ready = true
-    }
-    let value: u64 = 0
-    let over = false
-    let last: u8 = 0
-    while at < b.len() {
-        let c = b[at]
-        at += 1
-        last = c
-        if c == '_' {
-            if !ready { return bad }
-            ready = false
-            continue
-        }
-        let digit: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if (c | 0x20) >= 'a' && (c | 0x20) <= 'z' { ((c | 0x20) - 'a').to_u64() + 10 } else { 99 }
-        if digit >= base { return bad }
-        ready = true
-        if value > (1u64 << 63) / base { over = true }
-        if !over { value = value * base + digit }
-    }
-    if last == '_' { return bad }
-    let most: u64 = if negative { 1u64 << 63 } else { (1u64 << 63) - 1 }
-    if over || value > most { return Number { value: if negative { std.i64.MIN } else { std.i64.MAX }, flaw: .Range } }
-    Number { value: if value == 1u64 << 63 { std.i64.MIN } else if negative { 0 - value.to_i64() } else { value.to_i64() }, flaw: .None }
 }
 
 priv struct BadList { message: str }
@@ -386,7 +324,7 @@ priv fn split_list(text: [u8]) -> Vec<str> fails { BadList } {
             if at < end && text[at] != ',' { fail BadList { message: "parse error on line 1, column $at: extraneous or missing \" in quoted-field" } }
         } else {
             while at < end && text[at] != ',' {
-                if text[at] == '"' { fail BadList { message: "parse error on line 1, column ${at + 1}: bare \" in non-quoted field" } }
+                if text[at] == '"' { fail BadList { message: "parse error on line 1, column ${at + 1}: bare \" in non-quoted-field" } }
                 field.push(text[at])
                 at += 1
             }
