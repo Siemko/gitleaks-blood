@@ -171,15 +171,6 @@ priv fn unsqueeze(kind: Squeeze, input: [u8], flow: Flow, cuts: [u64], base: u64
 
 fn unzstd(input: [u8], fault: str) -> Stream {
     let s = Stream {}
-    try { let _ = std.compress.zstd.decompress_into(input, std.u64.MAX, mut s.text)? } catch { e => {
-        s.end.fault = match e {
-            .BadMagic => "invalid input: magic number mismatch",
-            .Truncated => cut_short(fault),
-            .ChecksumMismatch => "CRC check failed",
-            .UnsupportedDict => "unknown dictionary",
-            .WindowTooLarge => "window size exceeded",
-            _ => "unexpected block size",
-        }
-    } }
+    try { let _ = std.compress.zstd.decompress_into(input, std.u64.MAX, mut s.text)? } catch { _ => return unzstd_damaged(input, fault) }
     s
 }
