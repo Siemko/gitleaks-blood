@@ -19,6 +19,16 @@ Lock {
       path: "pkg/regex"
     }
     LockedDep {
+      name: "time"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:07e6293ec9289118054395332d7b0760185d79afdc1d9863e5a6e4c80a34a4ea"
+      path: "pkg/time"
+      caps: [.Fs]
+    }
+    LockedDep {
       name: "toml"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

@@ -156,6 +156,14 @@ priv fn palette() -> Palette needs { std.sys.Env, std.sys.Stdio } {
     if force && found == .None { .Few } else { found }
 }
 
+/// The variable `TZ`, which can also be empty.
+fn zone_text() -> Option<str> needs { std.sys.Env } {
+    match std.os.env_bytes("TZ") {
+        .Some(value) => .Some(std.text.from_utf8_lossy(value.view_of())),
+        .None => .None,
+    }
+}
+
 fn env_text(name: str) -> str needs { std.sys.Env } {
     match std.os.env_bytes(name) {
         .Some(value) => std.text.from_utf8_lossy(value.view_of()),

@@ -12,7 +12,13 @@ priv enum Todo {
 /// The groups of the first match in `text`, the whole match first, or nothing. Like Go's
 /// `FindStringSubmatchIndex`. `text` must be `readable`.
 pub fn Regexp.groups_in(r: Regexp, mut c: Cache, text: [u8]) -> Vec<Option<(u64, u64)>> {
-    let .Some((start, end)) = r.find_from(mut c, text, 0) else { return [] }
+    let .Some(found) = r.find_from(mut c, text, 0) else { return [] }
+    r.groups_of(text, found)
+}
+
+/// The groups of a match that was found before.
+pub fn Regexp.groups_of(r: Regexp, text: [u8], found: (u64, u64)) -> Vec<Option<(u64, u64)>> {
+    let (start, end) = found
     let out: Vec<Option<(u64, u64)>> = [.Some((start, end))]
     if r.groups == 0 { return out }
     let slots = r.slots_at(text, start)

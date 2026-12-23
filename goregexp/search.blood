@@ -12,6 +12,8 @@ pub struct Regexp {
     pub source: str
     /// How many capture groups it has.
     pub groups: u32
+    /// The names of those groups, empty for the ones without.
+    pub names: Vec<str>
     priv program: Program
     priv root: Node
     /// Bytes that no instruction tells apart share a column.
@@ -64,8 +66,10 @@ priv struct State {
 priv const MAX_STEPS: u64 = 4_000_000
 
 pub fn Regexp.compile(source: str) -> Regexp fails { BadPattern } {
-    let Parsed { root, groups, .. } = parse(source)?
-    Regexp.of(move root, source, groups)?
+    let Parsed { root, groups, names } = parse(source)?
+    let r = Regexp.of(move root, source, groups)?
+    r.names = move names
+    r
 }
 
 fn Regexp.of(move root: Node, source: str, groups: u32) -> Regexp fails { BadPattern } {
@@ -76,7 +80,7 @@ fn Regexp.of(move root: Node, source: str, groups: u32) -> Regexp fails { BadPat
     let lead = ByteSet.empty()
     let lead_len: u64 = 0
     leading_run(root, mut lead, mut lead_len)
-    Regexp { source: source.clone(), groups, program: move program, root: move root, columns, has_checks, width, lead, lead_len }
+    Regexp { source: source.clone(), groups, names: [], program: move program, root: move root, columns, has_checks, width, lead, lead_len }
 }
 
 /// Give every byte a column so that bytes in one column are the same to every instruction.

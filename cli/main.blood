@@ -8,7 +8,7 @@ pub fn main() {
     }
 }
 
-priv fn run_program() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, gitleaks.FileSys } {
+priv fn run_program() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, gitleaks.FileSys } {
     // A closed pipe ends the program quietly.
     std.sys.Process.ignore_sigpipe()
     let args: Vec<Vec<u8>> = [a.view_of().to_vec() for a in std.os.args_bytes()]
@@ -33,7 +33,7 @@ priv fn run_program() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sy
     }
 }
 
-priv fn run(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, gitleaks.FileSys } fails { Misuse, Quit } {
+priv fn run(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Random, gitleaks.FileSys } fails { Misuse, Quit } {
     if m.has("help") { return print_help(m.command) }
     if m.has("version") { return write_quietly(1, "gitleaks version ${gitleaks.VERSION}\n") }
     if m.command == "gitleaks" || m.command == "gitleaks completion" { return print_help(m.command) }
@@ -80,7 +80,7 @@ priv fn print_help(command: str) needs { std.os.Libc } { write_quietly(1, "${abo
 
 priv const BANNER: str = "\n    ○\n    │╲\n    │ ○\n    ○ ░\n    ░    gitleaks\n\n"
 
-priv fn scan(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, gitleaks.FileSys } fails { Quit } {
+priv fn scan(m: Matches, mut console: Console) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Random, gitleaks.FileSys } fails { Quit } {
     let start = std.sys.Clock.now()
     let source: Vec<u8> = b".".to_vec()
     if m.command == "gitleaks detect" || m.command == "gitleaks protect" { source = m.bytes("source") } else if m.command != "gitleaks stdin" && m.args.len() == 1 && !m.args[0].is_empty() {
@@ -328,14 +328,14 @@ priv fn create_file(path: [u8]) -> std.os.Fd needs { std.os.Libc } fails { std.o
     std.os.open_bytes(path, std.os.O_RDWR | std.os.O_CREAT | std.os.O_TRUNC | std.os.O_CLOEXEC, 0o666)?
 }
 
-pub fn Report.write(r: Report, findings: Vec<gitleaks.Finding>, config: gitleaks.Config, console: Console) needs { std.os.Libc, std.sys.Clock } fails { Quit } {
+pub fn Report.write(r: Report, findings: Vec<gitleaks.Finding>, config: gitleaks.Config, console: Console) needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Random } fails { Quit } {
     if r.format.is_empty() { return }
     let problem: Option<str> = .None
     let out = match r.format {
         "template" => {
             let made = std.bytes.Bytes.new()
             if r.template is .Some(t) {
-                let (text, flaw) = t.render(findings)
+                let (text, flaw) = t.render(findings, zone_text())
                 made.push_bytes(text)
                 problem = flaw
             }

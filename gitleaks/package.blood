@@ -6,9 +6,10 @@ Package {
         Dep { name: "goregexp" }
         Dep { name: "lz4", source: .Blood }
         Dep { name: "regex", source: .Blood }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
         Dep { name: "toml", source: .Blood }
     ]
-    caps: [.Env, .Fs, .Process]
-    test_caps: [.Env, .Fs, .Process]
+    caps: [.Clock, .Env, .Fs, .Process, .Random]
+    test_caps: [.Clock, .Env, .Fs, .Process, .Random]
     ffi: Ffi { symbols: ["getcwd", "readlink"] }
 }

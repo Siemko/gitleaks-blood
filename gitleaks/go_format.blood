@@ -8,6 +8,7 @@ enum GoValue {
     Int(i64),
     Int64(i64),
     Byte(u8),
+    Uint64(u64),
     F32(f32),
     F64(f64),
     Complex { re: f64, im: f64 },
@@ -22,6 +23,12 @@ enum GoValue {
     Finding { row: u64, loose: bool },
     /// The empty `Fragment` of a finding.
     NoFragment,
+    Time(GoTime),
+    /// A `time.Duration`, in nanoseconds.
+    Span(i64),
+    Month(i64),
+    WeekDay(i64),
+    Version(GoVersion),
     /// A value that Go has as an `interface {}`.
     Boxed(GoValue),
 }
@@ -37,6 +44,10 @@ struct GoHeap {
     dicts: Vec<Vec<(Vec<u8>, GoValue)>>
     /// The fields of every finding.
     rows: Vec<Vec<GoValue>>
+    /// UTC, the zone of this machine, and the ones that were asked for.
+    zones: Vec<GoZone>
+    /// When the report started, on the clock of `now`.
+    started: i64
 }
 
 const FINDING_FIELDS: [str; 22] = [
@@ -92,6 +103,12 @@ fn GoValue.type_name(v: GoValue) -> str {
         .Int(_) => "int",
         .Int64(_) => "int64",
         .Byte(_) => "uint8",
+        .Uint64(_) => "uint64",
+        .Time(_) => "time.Time",
+        .Span(_) => "time.Duration",
+        .Month(_) => "time.Month",
+        .WeekDay(_) => "time.Weekday",
+        .Version(version) => if version.pointed { "*semver.Version" } else { "semver.Version" },
         .F32(_) => "float32",
         .F64(_) => "float64",
         .Complex { .. } => "complex128",
@@ -119,6 +136,10 @@ fn GoValue.kind_name(v: GoValue) -> str {
         .Dict(_) | .Words(_) => "map",
         .Finding { .. } => "struct",
         .NoFragment => "ptr",
+        .Time(_) => "struct",
+        .Span(_) => "int64",
+        .Month(_) | .WeekDay(_) => "int",
+        .Version(version) => if version.pointed { "ptr" } else { "struct" },
         .Boxed(_) => "interface",
         _ => v.type_name(),
     }
@@ -136,6 +157,8 @@ struct GoPrinter {
     zero: bool = false
     /// `%+v` and `%#v`.
     plus_v: bool = false
+    /// Inside the message about a wrong verb, where values don't use their `String` method.
+    bare: bool = false
     sharp_v: bool = false
 }
 
@@ -205,7 +228,7 @@ priv fn arg_number(arg: u64, format: [u8], at: u64, args: u64) -> ArgPlace {
 /// The number for a `*`.
 priv fn star(args: Vec<GoValue>, arg: u64) -> Option<i64> {
     if arg >= args.len() { return .None }
-    let n: i64 = match args[arg] { .Int(n) | .Int64(n) => n, .Byte(b) => b.to_i64(), _ => { return .None } }
+    let n: i64 = match args[arg] { .Int(n) | .Int64(n) | .Span(n) | .Month(n) | .WeekDay(n) => n, .Uint64(n) => std.num.min(n, 1u64 << 40).to_i64(), .Byte(b) => b.to_i64(), _ => { return .None } }
     if n > MOST_WIDTH.to_i64() || n < 0 - MOST_WIDTH.to_i64() { .None } else { .Some(n) }
 }
 
@@ -367,7 +390,10 @@ priv fn GoPrinter.bad_verb(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32) {
     } else {
         p.out.push_bytes(std.bytes.of_str(v.type_name()))
         p.out.push('=')
+        let bare = p.bare
+        p.bare = true
         p.print(h, v, 'v')
+        p.bare = bare
     }
     p.out.push(')')
 }
@@ -389,10 +415,44 @@ fn GoPrinter.print(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32) {
             _ => {},
         }
     }
+    if !p.bare && own_text(h, v) is .Some(text) {
+        let shown = match verb { 'v' => !p.sharp_v, 's' | 'q' | 'x' | 'X' => true, _ => false }
+        if shown { return p.print(h, GoValue.Str(text), verb) }
+    }
     match v {
         .None => if verb == 'v' { p.pad(b"<nil>") } else { p.bad_verb(h, v, verb) },
         .Bool(on) => if verb == 'v' || verb == 't' { p.pad(std.bytes.of_str(if on { "true" } else { "false" })) } else { p.bad_verb(h, v, verb) },
-        .Int(n) | .Int64(n) => if !p.integer(n < 0, if n < 0 { (0u64).wrapping_sub(n.to_u64()) } else { n.to_u64() }, verb, true) { p.bad_verb(h, v, verb) },
+        .Int(n) | .Int64(n) | .Span(n) | .Month(n) | .WeekDay(n) => if !p.integer(n < 0, if n < 0 { (0u64).wrapping_sub(n.to_u64()) } else { n.to_u64() }, verb, true) { p.bad_verb(h, v, verb) },
+        .Uint64(n) => if !p.integer(false, n, verb, false) { p.bad_verb(h, v, verb) },
+        .Time(t) => if verb == 'v' { p.out.push_bytes(std.bytes.of_str(h.go_time(t))) } else {
+            // The fields of Go's struct. The last one is a pointer, which is nothing for UTC.
+            p.out.push('{')
+            p.print(h, GoValue.Uint64(t.nanos.to_u64()), verb)
+            p.separate()
+            p.print(h, GoValue.Int64(t.secs.wrapping_add(62_135_596_800)), verb)
+            p.separate()
+            if match verb { 'v' | 'b' | 'o' | 'd' | 'x' | 'X' => true, _ => false } { p.print(h, GoValue.NoFragment, verb) } else {
+                p.out.push_bytes(b"%!")
+                push_rune(mut p.out, verb)
+                p.out.push_bytes(b"(*time.Location=")
+                p.print(h, GoValue.NoFragment, 'v')
+                p.out.push(')')
+            }
+            p.out.push('}')
+        },
+        .Version(version) => {
+            let parts = [GoValue.Uint64(version.major), GoValue.Uint64(version.minor), GoValue.Uint64(version.patch), text_value(version.pre), text_value(version.build), text_value(version.original)]
+            if version.pointed { p.out.push('&') }
+            if p.sharp_v { p.out.push_bytes(b"semver.Version") }
+            p.out.push('{')
+            let names = ["major", "minor", "patch", "pre", "metadata", "original"]
+            for i in 0..parts.len() {
+                if i > 0 { p.separate() }
+                if p.plus_v || p.sharp_v { p.out.push_bytes(std.bytes.of_str("${names[i]}:")) }
+                p.print(h, parts[i], verb)
+            }
+            p.out.push('}')
+        },
         .Byte(b) => if !p.integer(false, b.to_u64(), verb, false) { p.bad_verb(h, v, verb) },
         .F32(f) => if !p.float(f.to_f64(), true, verb) { p.bad_verb(h, v, verb) },
         .F64(f) => if !p.float(f, false, verb) { p.bad_verb(h, v, verb) },
@@ -474,8 +534,28 @@ fn GoPrinter.print(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32) {
     }
 }
 
+/// What the `String` method of a value gives, for the ones that have it.
+priv fn own_text(h: GoHeap, v: GoValue) -> Option<Vec<u8>> {
+    match v {
+        .Time(t) => .Some(h.shown_time(t)),
+        .Span(n) => .Some(std.bytes.of_str(shown_span(n))),
+        .Month(n) => .Some(std.bytes.of_str(if n >= 1 && n <= 12 { MONTHS[(n - 1).to_u64()] } else { "%!Month($n)" })),
+        .WeekDay(n) => .Some(std.bytes.of_str(if n >= 0 && n <= 6 { DAYS[n.to_u64()] } else { "%!Weekday($n)" })),
+        .Version(version) => .Some(std.bytes.of_str(version.shown())),
+        _ => .None,
+    }
+}
+
 /// Print something inside a list, map or struct. There Go shows an empty `interface {}` with every verb.
 priv fn GoPrinter.nested(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32, is_any: bool) {
+    // A pointer inside something else shows as an address, which is different every time.
+    if v.unboxed() is .Version(version) && version.pointed && (p.bare || p.sharp_v || !(verb == 'v' || verb == 's' || verb == 'q' || verb == 'x' || verb == 'X')) {
+        match verb {
+            'v' | 'b' | 'o' | 'd' | 'x' | 'X' => { let _ = p.integer(false, 0x14000000000, if verb == 'v' { 'x' } else { verb }, false) },
+            _ => p.bad_verb(h, v, verb),
+        }
+        return
+    }
     if v is .None && is_any {
         p.out.push_bytes(std.bytes.of_str(if p.sharp_v { "interface {}(nil)" } else { "<nil>" }))
     } else {

@@ -161,13 +161,49 @@ abbrev:is abbrevboth:iis trunc:is trim:s upper:s lower:s title:s untitle:s subst
 contains:ss hasPrefix:ss hasSuffix:ss quote:a* squote:a* cat:a* indent:is nindent:is replace:sss plural:ssi toString:a atoi:s int64:a int:a float64:a seq:i* seq:iii toDecimal:a split:ss splitn:sis splitList:ss toStrings:a join:sl join:sa
 until:i untilStep:iii add1:a add:a* sub:aa div:aa mod:aa mul:aa* biggest:aa* max:aa* min:aa* maxf:aa* minf:aa* ceil:a floor:a round:ai round:aif default:aa empty:a coalesce:a* all:a* any:a* ternary:aab typeOf:a kindOf:a typeIs:sa typeIsLike:sa
 kindIs:sa deepEqual:aa toJson:a mustToJson:a toRawJson:a toPrettyJson:a base:s dir:s clean:s ext:s isAbs:s osBase:s b64enc:s tuple:a* list:a* dict:sasa dict:a* get:ds set:dsa unset:ds hasKey:ds pluck:sdd pick:dss omit:dss dig:ssad append:la push:aa
-prepend:la first:l first:a mustFirst:a rest:l last:l initial:l reverse:l compact:l uniq:l without:laa has:al slice:li slice:lii mustSlice:lii concat:ll concat:aa chunk:il sortAlpha:l sortAlpha:a fail:s call:a call:aa""".split()
+prepend:la first:l first:a mustFirst:a rest:l last:l initial:l reverse:l compact:l uniq:l without:laa has:al slice:li slice:lii mustSlice:lii concat:ll concat:aa chunk:il sortAlpha:l sortAlpha:a fail:s call:a call:aa
+date:yt date:yt date:yt date_in_zone:ytz dateInZone:ytz htmlDate:t htmlDateInZone:tz date_modify:wt mustDateModify:wt toDate:yh toDate:yh mustToDate:yh mustToDate:yh unixEpoch:t duration:a duration:s durationRound:a durationRound:w
+regexMatch:ps mustRegexMatch:ps regexFind:ps mustRegexFind:ps regexFindAll:psi mustRegexFindAll:psi regexSplit:psi mustRegexSplit:psi regexReplaceAll:pso mustRegexReplaceAll:pso regexReplaceAllLiteral:pso regexQuoteMeta:p regexReplaceAll:pso
+urlParse:u urlParse:u urlJoin:U urlJoin:d urlJoin:U semver:e semver:e semverCompare:qe semverCompare:qe semverCompare:qe fromJson:j fromJson:j mustFromJson:j mustFromJson:j mustFromJson:s
+add1f:a addf:a* subf:aa* divf:aa* mulf:aa* divf:ff mulf:ff addf:ff subf:ff merge:dd* merge:dd mergeOverwrite:dd* mustMerge:dd mustMergeOverwrite:dd merge:DD mergeOverwrite:DD deepCopy:a mustDeepCopy:a
+sha1sum:s sha256sum:s sha512sum:s adler32sum:s b32enc:s b64dec:x b32dec:X""".split()
 TEMPLATE_VERBS = ["%v", "%+v", "%#v", "%s", "%q", "%d", "%x", "%X", "% x", "%#x", "% #x", "%5v", "%-5v|", "%05d", "%+d", "% d", "%.2f", "%8.3f", "%-8.2f|", "%08.2f", "%+.1e", "%g", "%.3g", "%G", "%#g", "%b", "%o", "%#o", "%O", "%c", "%#q", "%+q", "%U", "%#U", "%t", "%T",
     "%*d", "%-*d|", "%.*f", "%[2]v", "%[1]d %[1]v", "%[3]*.[2]*[1]f", "%[9]d", "%!", "%", "%%", "%z", "%5%", "%.3s", "%.0f", "%6.2v", "%[x]d", "%[1", "%.d", "%x %X", "%e", "%E", "%F", "%w", "%-010d|", "%+05d", "%\u017c", "%#.3x", "%+#v", "%99.1f", "%.30f", "%.17g"]
+
+TEMPLATE_WORDS = {
+    "p": ["`a`", "`[a-z]+`", "`(\\w)(\\w*)`", "`(?P<first>[A-Z])(?P<rest>[a-z]*)`", "`x*`", "``", "`^`", "`$`", "`(`", "`[b-a]`", "`\\bw?`", "`(?i)HELLO|b`", "`,`", "`\\s+`", '"\\xff"', "`(a)|(b)`", "`\\d{2,3}?`", "`.`", "`*`", "`(?s).+`", "`\\pL`"],
+    "o": ['"$1"', '"[$0]"', '"${2}-${1}x"', '"$1x"', '"$first $rest"', '"${rest}${first}"', '"$$1"', '"$"', '"${"', '"$9"', '"-"', '""', '"$01"', '"${1"', '"a$b"'],
+    "z": ['"UTC"', '"Local"', '""', '"Europe/Warsaw"', '"America/New_York"', '"Asia/Kolkata"', '"Nope/Zone"', '"Australia/Lord_Howe"', '"../UTC"', '"/etc/localtime"', '"EST"', '"Africa/Monrovia"', '"America/St_Johns"', '"Etc/GMT+5"'],
+    "w": ['"1h"', '"-90m"', '"1.5h30m"', '"100ms"', '"1us2ns"', '"3\u00b5s"', '"x"', '""', '"5"', '"1d"', '"-1h1h"', '".5s"', '"2562047h47m16.854775807s"', '"2562047h47m16.854775808s"', '"9999999h"', '"+0"', '"-."', '"8760h1s"', '"800h"', '"25h"', '"1.0000000001s"'],
+    "t": ["1700000000", "0", "-1", "86399", "1711846800", "1711850400", "1729990800", "1729994399", "(int64 253402300799)", "(int64 253402300800)", "(int64 -62135596801)", "-5000000000", "951782400", "1078012800", "4102444800", "1e9", '(toDate "2006-01-02 15:04:05.000" "2024-02-29 23:59:59.120")',
+        '(toDate "2006-01-02T15:04:05Z07:00" "2020-07-01T10:20:30+05:30")', '(toDate "2006 MST" "2021 CEST")', "(int64 9223372036854775807)", '(toDate "x" "y")', '(toDate "2006-01-02 MST" "2024-12-31 ABC")'],
+    "y": ['"2006-01-02"', '"Jan 02, 2006 15:04:05 MST"', '"Mon Jan _2 15:04:05 2006"', '"Monday, 02-Jan-06 3:04PM"', '"2006-01-02T15:04:05Z07:00"', '"2006-01-02T15:04:05.999999999Z07:00"', '"Mon, 02 Jan 2006 15:04:05 -0700"', '"002 __2 _2006 Januaryx Janx Mondays Mons"', '"15h4m5s .000 ,999 .00001 .0x"',
+        '"-07 -07:00 -070000 -07:00:00 Z07 Z0700 Z070000 Z07:00:00"', '"1/2/06 03:04:05 pm"', '""', '"no parts"', '"3 1 5 4 2 01 06 07"', '"\u017c 2006"', '"MSTMST P p PMpm"'],
+    "e": ['"1.2.3"', '"v1.2.3"', '"1"', '"1.2"', '"1.2.3-alpha.1"', '"1.2.3-beta+build.5"', '"2.0.0-rc.10"', '"2.0.0-rc.9"', '"01.2.3"', '"1.2.3-01"', '"x"', '""', '"1.2.3.4"', '"99999999999999999999.1"', '"0.0.3"', '"0.2.5"', '"0.2.0-a"', '"1.2.3-a_b"', '"10.20.30+m"', '" 1.2.3"', '"1.10.0"'],
+    "q": ['"1.2.3"', '"=1.2"', '"^1.2.3"', '"^0.2"', '"^0.0.3"', '"^0"', '"^0.0"', '"~1.2.3"', '"~1"', '"~>1.2"', '">= 1.2, < 3.0.0"', '">1.2"', '">1"', '"<=1.2"', '"<=1"', '"<2.0.0-rc.9.5"', '"!=1.2"', '"!=1.2.3"', '"!=1.x"', '"1.x"', '"*"', '"1.2.x || 2.0.0-0"', '"1.2 - 2"', '"1.0.0 - 1.9 || >=10"', '"bad"', '""', '"=>1.2.3-alpha"', '"=<1.2.3"',
+        '"0.0.0"', '"~0.0.0"', '">=1.2.3-0 <2"', '"!=1.2.x-a"', '"~1.2.3-alpha"', '"x.1"', '"1||2"', '"1 2"', '">"'],
+    "u": ['"https://user:pa%20ss@example.com:8080/a%2Fb/c?q=1&r=2#fr%41g"', '"http://example.com"', '"//host/path"', '"///path"', '"mailto:a@b.c"', '"/just/path?x"', '"a:b/c"', '"1a:b"', '":x"', '"http://[::1]:80/"', '"http://[::1%25en0]/"', '"http://[1::2::3]/"', '"http://[fe80::zz]/"', '"http://[1.2.3.4]/"', '"http://[1:2:3]/"', '"http://a b/"',
+        '"http://h:8x/"', '"http://h%41/"', '"http://h/%zz"', '"http://h/%4"', '"HTTP://EXAMPLE.com?"', '"http://u@h#"', '"http://u ser@h"', '"*"', '""', '"a?b?c#d#e"', '"\\x01"', '"http://[::1"', '"http://z\u017c/\u0142"', '"x://a:b:c@h:"', '"http://[::ffff:1.2.3.4]/x"', '"http://[::1.2.3.400]"', '"http://h/#%zz"', '"\\xff"', '"http://a:1:2/"'],
+    "U": ['(urlParse "https://us%3Aer:p%40w@ex.com:1/a b%2F?q#f g")', '(dict "scheme" "http" "host" "h" "path" "p q" "query" "a b" "opaque" "" "fragment" "x^" "userinfo" "a:b@c")', '(dict "path" "a:b/c")', '(dict "scheme" "x" "opaque" "o" "fragment" "")', '(dict "scheme" 1)', '(dict "host" nil)', '(dict "scheme" "s" "path" "/p")', '(dict "path" "*")', '(dict "userinfo" "a%zz")', '(dict "host" "h<>" "userinfo" "me")'],
+    "j": ["`null`", "`true`", "`tru`", "`trux`", "`[1, 2.50, -3e2, 1E+400]`", "`{\"a\": {\"b\": [null, \"x\\\\n\\\\u017c\"]}, \"a\": 2}`".replace('\\\"', '"'), "`{\"a\" 1}`", "`{\"a\":1,}`", "`{a:1}`", "`[1,]`", "`[1 2]`", "`{\"a\":1 \"b\"}`", "`01`", "`-`", "`-x`", "`1.`", "`1.x`", "`1e`", "`1ex`", "``", "`  `", "` 5 `", "`5 6`", "`\"abc`", "`\"\\ud83d\\ude00 \\ud800 \\udc00x\"`", "`\"\\q\"`", "`\"\\u12x4\"`", "`\"a\tb\"`", "`'`", "`\u017c`", '"\\xff"', '"\"\\xff\""', "`{}`", "`[]`", "`[{}, [], \"\"]`", "`nul`", "`{\"a\"`", "`{\"a\":`", "`[`", "`1e5`", "`123456789012345678901234567890`"],
+    "x": ['"YWJj"', '"YWI="', '"YQ=="', '"YQ="', '"YQ"', '"YQ=x"', '"Y"', '"YWJj!"', '"YW Jj"', '"YW\\nJj\\r\\n"', '"YQ==\\n"', '"YQ==YQ=="', '"="', '""', '"YQ=\\n="', '"_-__"', '"/+//"', '(b64enc "za\u017c")', '"Y=Q="', '"YWJjY"'],
+    "X": ['"MFRGG==="', '"MFRGG"', '"MFRGGZDF"', '"ME======"', '"MFRA===="', '"MFRGGZA="', '"mfrgg==="', '"M"', '"MF=A===="', '"MFR====="', '"ME=====x"', '""', '"MFRG\\nG===\\n"', '"MFRGG===ME======"', '"1"', '(b32enc "hello")', '"MFRGG=="', '"ME=x===="'],
+    "h": ['"2024-02-29"', '"2023-02-29"', '"Feb 03, 2020 04:05:06 CET"', '"Feb 03, 2020 04:05:06 PST"', '"Mon Jan  2 15:04:05 2006"', '"Tuesday, 02-Jan-06 3:04PM"', '"2020-07-01T10:20:30+05:30"', '"2020-07-01T10:20:30Z"', '"2020-07-01T10:20:30.123456Z"', '"2020-07-01T25:20:30Z"', '"2020-13-01"', '"2020-7-1"', '"Mon, 02 Jan 2006 15:04:05 -0700"',
+        '"Mon, 02 Jan 2006 15:04:05 +2500"', '"1/2/69 03:04:05 am"', '"12/31/68 12:04:05 pm"', '"12/31/68 13:04:05 pm"', '"2024-03-31T02:30:00+01:00"', '"060 60  2020 January Jan Monday Mon"', '"x"', '""', '"2020-01-01 extra"', '"no parts"', '"Jul 03, 2020 04:05:06 GMT+3"', '"Jul 03, 2020 04:05:06 +03"', '"Jul 03, 2020 04:05:60 UTC"', '"Jul 32, 2020 04:05:06 UTC"', '"Jul 03, 2020 04:05:06 CEST"', '"Jul 03, 2020 04:05:06 ABCDEF"', '"\u017c 2006"', '"jan 02, 2006 15:04:05.5 MST"', '"-07 -07:00 -070000 -07:00:00 Z Z Z Z"', '"+01 +01:30 +013015 +01:30:15 +01 +0130 +013015 +01:30:15"'],
+}
+TEMPLATE_WORDS["D"] = ['(dict "a" 1 "b" (dict "c" 1 "d" "") "l" (list 1) "e" "")', '(dict "a" 0 "b" (dict "c" 2 "x" 3) "l" (list) "e" (dict "z" 1))', '(dict "b" 5 "l" "text" "n" nil)', '(dict "b" (dict) "n" 1)', '(dict "b" nil "l" nil "a" nil)', "(dict)", '(dict "l" (list 2 3) "b" (dict "d" (dict "q" 1)) "f" (index . 0))', "nil"]
+# What can follow a time, a duration or a version.
+TEMPLATE_METHODS = {
+    "t": ["Year", "Month", "Day", "Hour", "Minute", "Second", "Nanosecond", "Weekday", "YearDay", "Unix", "UnixMilli", "UnixNano", "UTC", "Local", "IsZero", "IsDST", "String", "GoString", "Clock", "ISOWeek", "Zone", "Nope", "Format 5", 'Format "Jan 2006 MST"', "Add 5", "Add 90000000000", "AddDate 1 -2 40", "Round 3600000000000", "Truncate 7000000000", "Sub", "Month.String", "UTC.Year",
+        "Weekday.String", "Local.Hour", "Sub $t", "After $t", "Equal $t", "Before $t", "Compare $t", "Year 1"],
+    "e": ["Major", "Minor", "Patch", "Prerelease", "Metadata", "Original", "String", "IncMajor", "IncMinor", "IncPatch", "IncPatch.Original", 'SetPrerelease "rc.1"', 'SetPrerelease "0_1"', 'SetMetadata "x"', "Compare $v", "LessThan $v", "GreaterThanEqual $v", "Equal $v", "major", "IncMinor.Major"],
+}
 
 def template_value(rng, kind, depth=0):
     """Something of a kind, as it is written in a template."""
     if rng.random() < 0.05: kind = rng.choice("asildfb")
+    if kind in TEMPLATE_WORDS and not (kind == "x" and depth): return rng.choice(TEMPLATE_WORDS[kind])
+    if kind == "a" and rng.random() < 0.06: return rng.choice(["(semver " + rng.choice(TEMPLATE_WORDS["e"][:8]) + ")", "$t", "$v", "$t.Month", "$t.Weekday", "($t.Sub (toDate \"\" \"\"))", "$v.Major", "(fromJson `[1,{\"a\":[2]}]`)"])
     if kind == "a": kind = rng.choice("ssiiilldfbnvvc")
     if kind == "s": return rng.choice(['"abc"', '""', '"a b  c"', '"Hello World"', '"HTTPServer2xx"', '"foo_bar-baz"', '"za\u017c\u00f3\u0142\u0107 G\u0118\u015aL\u0104"', '"a,b,,c"', '","', '"a"', '"b"', '" "', '"_"', '"/a/../b//c.txt"', '"../x/."', '"/"', '"12"', '"-7"', '"0x1f"', '"010"',
         '"3.00"', '"1.5"', '"true"', '"<a href=\'x\'>&amp;=</a>"', '"\\xff\\xfeab"', '"\\x00\\t\\n\\x7f"', '"\\u2028\\U0001F600"', '`a"b\\c`', '"string"', '"int"', '"slice"', '"[]interface {}"', '"\u4e2d\u6587Abc12"', '"\u01c6x \u00df\u0131\u0130"', '".File"', '(index . 0).File', '(index . 0).Secret', '(index . 0).Line', '(printf "%s%s" "ab" "C d")', '"line one is long enough\\nand two"'])
@@ -197,8 +233,13 @@ def template_call(rng, depth=0):
 
 def template_text(rng):
     parts = ['{{$x := 1}}{{$d := dict "a" 1 "k" (list 1 "b")}}{{$l := list 3 1 2}}']
+    parts.append("{{$t := toDate \"2006-01-02 15:04:05.000 MST\" " + rng.choice(['"2024-02-29 23:59:59.120 UTC"', '"1999-12-31 01:02:03.000 CET"', '"2021-07-04 10:00:00.999 XYZ"', '"2020-03-29 02:30:00.000 CET"']) + "}}{{$v := semver " + rng.choice(['"1.2.3"', '"v2.0.0-rc.1+b"', '"0.1"']) + "}}")
     for _ in range(rng.randint(1, 3)):
-        kind = rng.randrange(10)
+        kind = rng.randrange(11)
+        if kind == 10:
+            if rng.random() < 0.6: parts.append("{{(" + rng.choice(["$t", "($t)", "toDate " + template_value(rng, "y") + " " + template_value(rng, "h")]) + ")." + rng.choice(TEMPLATE_METHODS["t"]) + "}}\n")
+            else: parts.append("{{(" + rng.choice(["$v", "semver " + template_value(rng, "e")]) + ")." + rng.choice(TEMPLATE_METHODS["e"]) + "}}\n")
+            continue
         if kind < 6: parts.append("{{" + template_call(rng) + "}}\n")
         elif kind == 6: parts.append("{{range $i, $e := " + template_value(rng, rng.choice("lldiav")) + "}}{{$i}}={{$e}}" + rng.choice(["", "{{if $i}}{{break}}{{end}}", "{{continue}}x", "{{$x = $e}}"]) + ";{{else}}none{{end}}{{$x}}\n")
         elif kind == 7: parts.append("{{with " + template_call(rng) + "}}yes {{.}}{{else}}no{{end}}\n")
@@ -209,7 +250,8 @@ def template_text(rng):
 
 def template_cases(rng, args):
     for _ in range(args.count):
-        yield Case(["dir", "--no-banner", "-r", "-", "-f", "template", "--report-template", "t.tmpl"], {"a.py": SAMPLE, "t.tmpl": template_text(rng)})
+        zone = rng.choice([None, None, "Europe/Warsaw", "America/New_York", "UTC", "", ":Asia/Kolkata", "/etc/localtime", "/usr/share/zoneinfo/Australia/Lord_Howe", "Nope"])
+        yield Case(["dir", "--no-banner", "-r", "-", "-f", "template", "--report-template", "t.tmpl"], {"a.py": SAMPLE, "t.tmpl": template_text(rng)}, env={} if zone is None else {"TZ": zone})
 
 def flag_cases(rng, args):
     f = {"a.py": SAMPLE}
