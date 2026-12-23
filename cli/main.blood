@@ -261,11 +261,12 @@ priv fn make_detector(m: Matches, move config: gitleaks.Config, source: [u8], mu
 pub struct Report {
     path: Vec<u8>
     format: str
+    template: Option<gitleaks.Template>
 }
 
 pub fn Report.plan(m: Matches, console: Console) -> Report needs { std.os.Libc, std.sys.Clock } fails { Quit } {
     let path = m.bytes("report-path")
-    if path.is_empty() { return Report { path, format: "" } }
+    if path.is_empty() { return Report { path, format: "", template: .None } }
     let shown = std.text.from_utf8_lossy(path)
     if shown != "-" {
         // See now whether it can be written, not after the scan.
@@ -289,13 +290,27 @@ pub fn Report.plan(m: Matches, console: Console) -> Report needs { std.os.Libc, 
         console.say(.Debug, "No report format specified, inferred \"$typed\" from \"$ext\"")
     }
     let format = std.text.lower(typed).trim()
+    let read: Option<gitleaks.Template> = .None
     match format {
         "csv" | "json" | "junit" | "sarif" => {},
-        "template" => fail console.fatal("Invalid report template", if template.is_empty() { "template path cannot be empty" } else { "templates are not supported yet" }),
+        "template" => { read = .Some(read_template(m.bytes("report-template"), console)?) },
         _ => fail console.fatal("unknown report format $typed", ""),
     }
     if !template.is_empty() && typed != "template" { fail console.fatal("Report format must be 'template' if --report-template is specified", "") }
-    Report { path, format }
+    Report { path, format, template: read }
+}
+
+priv fn read_template(path: [u8], console: Console) -> gitleaks.Template needs { std.os.Libc, std.sys.Clock } fails { Quit } {
+    if path.is_empty() { fail console.fatal("Invalid report template", "template path cannot be empty") }
+    try {
+        gitleaks.Template.read(gitleaks.read_file(path)?)?
+    } catch {
+        std.os.Errno { code } => {
+            let call = if code == 21 { "read" } else { "open" }
+            fail console.fatal("Invalid report template", "error reading file: $call ${std.text.from_utf8_lossy(path)}: ${gitleaks.go_errno(code)}")
+        },
+        gitleaks.BadTemplate { message } => fail console.fatal("Invalid report template", "error parsing file: $message"),
+    }
 }
 
 /// What follows the last dot of the last part of a path, with the dot.

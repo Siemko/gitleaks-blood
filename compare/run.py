@@ -128,6 +128,33 @@ def complete_cases(rng, args):
         if rng.random() < 0.1: rng.shuffle(words)
         yield Case([rng.choice(["__complete", "__complete", "__completeNoDesc"])] + words + [rng.choice(ends)])
 
+TEMPLATE_BITS = ["{{", "}}", "{{", "}}", "{{-", "-}}", "{{- ", " -}}", " ", " ", " ", "\n", "text", "\\n", "|", ",", ":=", "=", ":", "(", ")", "(", ")", ".", ".File", ".Tags", ".File.x", "$", "$x", "$x", "$y", "$.File", "$x.y",
+    "if", "if", "else", "else if", "else with", "end", "end", "end", "range", "range", "with", "with", "define", "block", "template", "break", "continue", "nil", "true", "false", '"a"', '"a b\\n"', '"\\q"', '"\\x41\\u0142"', "`raw`", "`ra\nw`", '"open',
+    "'c'", "'\\n'", "'ab'", "''", "1", "0x1f", "1.5", "1e3", "1_000", "0b12", "1i", "1+2i", "99999999999999999999", "18446744073709551615", "-5", "+3", "1.", ".5", "0x1p4", "12ab", "08", "len", "quote", "printf", "nope", "env", "and", "eq",
+    "/* note */", "/*", "*/", "\u017c", "\u0142x", "@", "#", "%", "\x01", "\t", ".5.File", "..", "a.b", "a:b"]
+
+def broken_template(rng):
+    """A template that may not even be one."""
+    if rng.random() < 0.3: return "".join(rng.choice(TEMPLATE_BITS) for _ in range(rng.randint(1, 12)))
+    words = TEMPLATE_BITS[13:]
+    def action(): return rng.choice(["{{", "{{", "{{- "]) + " ".join(rng.choice(words) for _ in range(rng.choice((1, 1, 2, 2, 3, 4, 6)))) + rng.choice(["}}", "}}", " -}}"])
+    def good(depth=0):
+        kind = rng.randrange(9) if depth < 3 else rng.randrange(3)
+        if kind == 0: return rng.choice(["text", "\n", " \n ", "a\n\nb"])
+        if kind == 1: return rng.choice(["{{.}}", "{{ $x := 1 }}", "{{len .}}", "{{/* c */}}", "{{- /* c\n */ -}}", "{{ `a\nb` }}"])
+        if kind == 2: return action()
+        body = "".join(good(depth + 1) for _ in range(rng.randint(0, 3)))
+        head = rng.choice(["if .", "range .", "with .", "range $x := .", "range $i, $x := .", "range $i, $x, $y := .", "define \"a\"", "define \"custom\"", "block \"b\" .", "if", "with $y := 1", "range $i, 5"])
+        other = rng.choice(["", "", "", "{{else}}", "{{else if .}}", "{{else with .}}", "{{else}}a{{else}}"])
+        return "{{" + head + "}}" + body + other + rng.choice(["b", ""]) + rng.choice(["{{end}}"] * 9 + [""])
+    return "".join(good() for _ in range(rng.randint(1, 4)))
+
+def broken_cases(rng, args):
+    for path in ("nope", "", "."):
+        yield Case(["dir", "-r", "-", "-f", "template", "--report-template", path], {"a.py": SAMPLE})
+    for _ in range(args.count):
+        yield Case(["dir", "-r", "-", "-f", "template", "--report-template", "t.tmpl"], {"a.py": SAMPLE, "t.tmpl": broken_template(rng)})
+
 def flag_cases(rng, args):
     f = {"a.py": SAMPLE}
     commands = [[], ["dir"], ["file"], ["directory"], ["git"], ["stdin"], ["version"], ["detect"], ["protect"], ["help"], ["completion"]]
@@ -525,7 +552,7 @@ def random_cases(rng, args):
         if rng.random() < .1: argv += [f"--redact={rng.randint(0, 110)}"]
         yield Case(argv, files, setup=setup)
 
-GROUPS = {"flags": flag_cases, "complete": complete_cases, "text": text_cases, "config": config_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "damaged": damaged_cases, "random": random_cases}
+GROUPS = {"flags": flag_cases, "complete": complete_cases, "broken": broken_cases, "text": text_cases, "config": config_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "damaged": damaged_cases, "random": random_cases}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
