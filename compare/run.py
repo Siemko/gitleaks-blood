@@ -155,6 +155,62 @@ def broken_cases(rng, args):
     for _ in range(args.count):
         yield Case(["dir", "-r", "-", "-f", "template", "--report-template", "t.tmpl"], {"a.py": SAMPLE, "t.tmpl": broken_template(rng)})
 
+# Functions with what they take: s text, i number, a anything, l list, d map, f fraction, b yes or no, r pattern, t time, * any number of the last.
+TEMPLATE_CALLS = """and:aa* or:aa* not:a len:a index:la index:di index:si index:laa html:a* js:a* urlquery:a* print:a* println:a* eq:aa* ne:aa lt:aa le:aa gt:aa ge:aa lt:ii gt:ff eq:ii eq:ss le:ss hello:
+abbrev:is abbrevboth:iis trunc:is trim:s upper:s lower:s title:s untitle:s substr:iis repeat:is trimall:ss trimAll:ss trimSuffix:ss trimPrefix:ss nospace:s initials:s swapcase:s snakecase:s camelcase:s kebabcase:s wrap:is wrapWith:iss
+contains:ss hasPrefix:ss hasSuffix:ss quote:a* squote:a* cat:a* indent:is nindent:is replace:sss plural:ssi toString:a atoi:s int64:a int:a float64:a seq:i* seq:iii toDecimal:a split:ss splitn:sis splitList:ss toStrings:a join:sl join:sa
+until:i untilStep:iii add1:a add:a* sub:aa div:aa mod:aa mul:aa* biggest:aa* max:aa* min:aa* maxf:aa* minf:aa* ceil:a floor:a round:ai round:aif default:aa empty:a coalesce:a* all:a* any:a* ternary:aab typeOf:a kindOf:a typeIs:sa typeIsLike:sa
+kindIs:sa deepEqual:aa toJson:a mustToJson:a toRawJson:a toPrettyJson:a base:s dir:s clean:s ext:s isAbs:s osBase:s b64enc:s tuple:a* list:a* dict:sasa dict:a* get:ds set:dsa unset:ds hasKey:ds pluck:sdd pick:dss omit:dss dig:ssad append:la push:aa
+prepend:la first:l first:a mustFirst:a rest:l last:l initial:l reverse:l compact:l uniq:l without:laa has:al slice:li slice:lii mustSlice:lii concat:ll concat:aa chunk:il sortAlpha:l sortAlpha:a fail:s call:a call:aa""".split()
+TEMPLATE_VERBS = ["%v", "%+v", "%#v", "%s", "%q", "%d", "%x", "%X", "% x", "%#x", "% #x", "%5v", "%-5v|", "%05d", "%+d", "% d", "%.2f", "%8.3f", "%-8.2f|", "%08.2f", "%+.1e", "%g", "%.3g", "%G", "%#g", "%b", "%o", "%#o", "%O", "%c", "%#q", "%+q", "%U", "%#U", "%t", "%T",
+    "%*d", "%-*d|", "%.*f", "%[2]v", "%[1]d %[1]v", "%[3]*.[2]*[1]f", "%[9]d", "%!", "%", "%%", "%z", "%5%", "%.3s", "%.0f", "%6.2v", "%[x]d", "%[1", "%.d", "%x %X", "%e", "%E", "%F", "%w", "%-010d|", "%+05d", "%\u017c", "%#.3x", "%+#v", "%99.1f", "%.30f", "%.17g"]
+
+def template_value(rng, kind, depth=0):
+    """Something of a kind, as it is written in a template."""
+    if rng.random() < 0.05: kind = rng.choice("asildfb")
+    if kind == "a": kind = rng.choice("ssiiilldfbnvvc")
+    if kind == "s": return rng.choice(['"abc"', '""', '"a b  c"', '"Hello World"', '"HTTPServer2xx"', '"foo_bar-baz"', '"za\u017c\u00f3\u0142\u0107 G\u0118\u015aL\u0104"', '"a,b,,c"', '","', '"a"', '"b"', '" "', '"_"', '"/a/../b//c.txt"', '"../x/."', '"/"', '"12"', '"-7"', '"0x1f"', '"010"',
+        '"3.00"', '"1.5"', '"true"', '"<a href=\'x\'>&amp;=</a>"', '"\\xff\\xfeab"', '"\\x00\\t\\n\\x7f"', '"\\u2028\\U0001F600"', '`a"b\\c`', '"string"', '"int"', '"slice"', '"[]interface {}"', '"\u4e2d\u6587Abc12"', '"\u01c6x \u00df\u0131\u0130"', '".File"', '(index . 0).File', '(index . 0).Secret', '(index . 0).Line', '(printf "%s%s" "ab" "C d")', '"line one is long enough\\nand two"'])
+    if kind == "i": return rng.choice(["0", "1", "2", "3", "5", "7", "10", "-1", "-3", "100", "0x1f", "'c'", "(len .)", "(index . 0).StartLine", "(len (index . 0).File)", "1e3", "255", "8364"])
+    if kind == "f": return rng.choice(["1.5", "0.1", "-2.5", "3.14159", "1e21", "1e-7", "123456789.125", "(index . 0).Entropy", "0.5", "2.0", "1e100", "5e-324", "(divf_ 1 3)".replace("(divf_ 1 3)", "(float64 7)"), "100000.0", "1234567.0", "0.3"])
+    if kind == "b": return rng.choice(["true", "false", "(eq 1 1)", "(not true)"])
+    if kind == "n": return "nil"
+    if kind == "c": return rng.choice(["1i", "1+2i", "0i", "(1.5+0i)".strip("()")])
+    if kind == "v": return rng.choice(["$", ".", "$.File", "(index . 0)", "(index . 0).Tags", "(index . 0).Fragment", "$x", "(first (list))", "(index \"abc\" 1)", "(int64 5)", "(split \",\" \"b,a\")"])
+    if kind == "d": return rng.choice(["(dict)", '(dict "a" 1 "b" "x")', '(dict "abc" (dict "a" nil) "" 2.5)', '(dict "z" 1 "a" (list 1 2) "b" true)', "$d", "nil" if depth else "(dict 1 2 3)"])
+    if kind == "l":
+        if depth > 2 or rng.random() < 0.4: return rng.choice(["(list)", "(list 1 2 3)", '(list "b" "a" "" nil "b")', "(until 5)", "(index . 0).Tags", "$", '(splitList "," "c,a,b")', "(list 1 1.5 true (list) nil 0)", "$l"])
+        return "(list" + "".join(" " + template_value(rng, "a", depth + 1) for _ in range(rng.randint(0, 4))) + ")"
+    return kind
+
+def template_call(rng, depth=0):
+    if rng.random() < 0.2:
+        verbs = "".join(rng.choice(TEMPLATE_VERBS) + rng.choice(["", " ", "x"]) for _ in range(rng.randint(1, 3)))
+        return 'printf "' + verbs + '"' + "".join(" " + template_value(rng, "a") for _ in range(rng.randint(0, 4)))
+    name, kinds = rng.choice(TEMPLATE_CALLS).split(":")
+    if kinds.endswith("*"): kinds = kinds[:-1] + kinds[-2] * rng.choice((0, 0, 1, 2))
+    if rng.random() < 0.04: kinds = kinds[:-1] if rng.random() < 0.5 else kinds + "a"
+    values = [template_value(rng, k) for k in kinds]
+    if depth < 2 and values and rng.random() < 0.25: values[rng.randrange(len(values))] = "(" + template_call(rng, depth + 1) + ")"
+    if values and rng.random() < 0.2 and values[-1] != "nil": return values[-1].strip() + " | " + " ".join([name] + values[:-1])
+    return " ".join([name] + values)
+
+def template_text(rng):
+    parts = ['{{$x := 1}}{{$d := dict "a" 1 "k" (list 1 "b")}}{{$l := list 3 1 2}}']
+    for _ in range(rng.randint(1, 3)):
+        kind = rng.randrange(10)
+        if kind < 6: parts.append("{{" + template_call(rng) + "}}\n")
+        elif kind == 6: parts.append("{{range $i, $e := " + template_value(rng, rng.choice("lldiav")) + "}}{{$i}}={{$e}}" + rng.choice(["", "{{if $i}}{{break}}{{end}}", "{{continue}}x", "{{$x = $e}}"]) + ";{{else}}none{{end}}{{$x}}\n")
+        elif kind == 7: parts.append("{{with " + template_call(rng) + "}}yes {{.}}{{else}}no{{end}}\n")
+        elif kind == 8: parts.append("{{$y := " + template_call(rng) + "}}{{typeOf $y}} {{$y}} {{kindOf $y}}\n")
+        else: parts.append(rng.choice(["{{(index . 0)", "{{$d", "{{.", "{{$x", "{{(first .)", "{{nil", "{{(index . 0).Fragment"]) + rng.choice([".File", ".Nope", ".a", ".k.b", ".Raw", ".Redact", ".requiredFindings", ".Tags 1", ".File.x", ".PrintRequiredFindings", ""]) + "}}\n")
+    if rng.random() < 0.05: parts.append(rng.choice(['{{define "t"}}<{{.}}{{$}}>{{end}}{{template "t" 5}}{{template "t"}}', '{{template "none" .}}', '{{block "b" $d}}{{.a}}{{end}}', '{{define "r"}}{{template "r" .}}{{end}}{{template "r" .}}', '{{define "q"}}{{index . 9}}{{end}}a{{template "q" .}}']))
+    return "".join(parts)
+
+def template_cases(rng, args):
+    for _ in range(args.count):
+        yield Case(["dir", "--no-banner", "-r", "-", "-f", "template", "--report-template", "t.tmpl"], {"a.py": SAMPLE, "t.tmpl": template_text(rng)})
+
 def flag_cases(rng, args):
     f = {"a.py": SAMPLE}
     commands = [[], ["dir"], ["file"], ["directory"], ["git"], ["stdin"], ["version"], ["detect"], ["protect"], ["help"], ["completion"]]
@@ -552,7 +608,7 @@ def random_cases(rng, args):
         if rng.random() < .1: argv += [f"--redact={rng.randint(0, 110)}"]
         yield Case(argv, files, setup=setup)
 
-GROUPS = {"flags": flag_cases, "complete": complete_cases, "broken": broken_cases, "text": text_cases, "config": config_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "damaged": damaged_cases, "random": random_cases}
+GROUPS = {"flags": flag_cases, "complete": complete_cases, "broken": broken_cases, "template": template_cases, "text": text_cases, "config": config_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "damaged": damaged_cases, "random": random_cases}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

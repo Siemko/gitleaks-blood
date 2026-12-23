@@ -506,13 +506,15 @@ priv fn list_function(mut h: GoHeap, name: str, a: Vec<GoValue>) -> GoValue fail
         },
         _ => {
             let size = int_at(a, 0)
-            if size <= 0 { fail wrong("chunk isn't supported with this size") }
+            let (length, width) = (n.to_f64(), size.to_f64())
+            let count = float_to_int(go_floor((length - 1.0) / width) + 1.0)
+            let tail = if size == 0 { 0 } else { n.to_i64() % size }
+            if count < 0 || count > 1i64 << 44 || (count > 0 && tail == 0 && size < 0) { fail wrong("runtime error: makeslice: len out of range") }
             let groups: Vec<GoValue> = []
-            let i: u64 = 0
-            while i < n {
-                let end = std.num.min(i + size.to_u64(), n)
-                groups.push(h.new_list(.Any, [items[k].clone() for k in i..end]))
-                i = end
+            for g in 0..count.to_u64() {
+                let start = g * std.num.max(size, 0).to_u64()
+                let end = if g + 1 == count.to_u64() && tail != 0 { start + tail.to_u64() } else { start + size.to_u64() }
+                groups.push(h.new_list(.Any, [items[k].clone() for k in start..end]))
             }
             h.new_list(.Group, groups)
         },
@@ -543,8 +545,8 @@ priv fn deep_equal(h: GoHeap, a: GoValue, b: GoValue) -> bool {
             for k in keys { if !deep_equal(h, h.entry(id, k) ?? GoValue.None, h.entry(other, k) ?? GoValue.None) { return false } }
             true
         },
-        .Finding(row) => {
-            let .Finding(other) = b else { return false }
+        .Finding { row, .. } => {
+            let .Finding { row: other, .. } = b else { return false }
             for i in 0..h.rows[row].len() { if !deep_equal(h, h.rows[row][i], h.rows[other][i]) { return false } }
             true
         },
@@ -825,7 +827,7 @@ priv fn is_nil_value(v: GoValue) -> bool {
     match v { .None | .NoFragment => true, .List { id, .. } => id == NO_ID, .Dict(id) => id == NO_ID, _ => false }
 }
 
-priv fn shown_reflect(h: GoHeap, v: GoValue) -> str { std.text.from_utf8_lossy(go_show(h, v)) }
+priv fn shown_reflect(h: GoHeap, v: GoValue) -> str { std.text.from_utf8_lossy(go_sprintf(h, b"%s", [v.clone()])) }
 
 priv fn joined_args(h: GoHeap, a: Vec<GoValue>) -> Vec<u8> { if a.len() == 1 && a[0] is .Str(t) { t.clone() } else { go_sprint(h, [if v is .None { text_value("<no value>") } else { v.clone() } for v in a]) } }
 
@@ -1282,7 +1284,7 @@ priv fn GoJson.write(mut j: GoJson, h: GoHeap, v: GoValue) -> Option<str> {
             if !items.is_empty() { j.line() }
             j.out.push(']')
         },
-        .Dict(_) | .Words(_) | .Finding(_) => {
+        .Dict(_) | .Words(_) | .Finding { .. } => {
             let entries: Vec<(Vec<u8>, GoValue)> = []
             match v {
                 .Dict(id) => {
@@ -1297,7 +1299,7 @@ priv fn GoJson.write(mut j: GoJson, h: GoHeap, v: GoValue) -> Option<str> {
                     sorted.sort()
                     for (k, x) in sorted { entries.push((k.clone(), GoValue.Str(x.clone()))) }
                 },
-                .Finding(row) => for i in 0..20u64 {
+                .Finding { row, .. } => for i in 0..20u64 {
                     let name = FINDING_FIELDS[i]
                     let field = h.rows[row][i].clone()
                     if name == "Line" || (name == "Link" && !go_true(h, field)) { continue }

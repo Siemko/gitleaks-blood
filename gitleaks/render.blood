@@ -29,7 +29,7 @@ pub fn Template.render(t: Template, findings: Vec<Finding>) -> (Vec<u8>, Option<
     for i in 0..findings.len() {
         let row = finding_row(mut heap, findings[i])
         heap.rows.push(row)
-        all.push(GoValue.Finding(i))
+        all.push(GoValue.Finding { row: i, loose: false })
     }
     let dot = heap.new_list(.Finding, all)
     let r = Render { out: [], heap, vars: [("$$", dot.clone())], name: b"custom".to_vec(), depth: 0, place: .Step, at: 0 }
@@ -42,7 +42,7 @@ pub fn Template.render(t: Template, findings: Vec<Finding>) -> (Vec<u8>, Option<
 
 priv fn finding_row(mut h: GoHeap, f: Finding) -> Vec<GoValue> {
     let tags = h.new_list(.Text, [text_value(t) for t in f.tags])
-    let required = h.new_list(.Required, [])
+    let required = GoValue.List { kind: .Required, id: NO_ID, from: 0, to: 0 }
     [
         text_value(f.rule), text_value(f.description), GoValue.Int(f.start_line), GoValue.Int(f.end_line), GoValue.Int(f.start_column), GoValue.Int(f.end_column),
         GoValue.Str(f.line.clone()), GoValue.Str(f.matched.clone()), GoValue.Str(f.secret.clone()), GoValue.Str(f.file.clone()), GoValue.Str(f.symlink.clone()),
@@ -164,7 +164,7 @@ fn go_true(h: GoHeap, v: GoValue) -> bool {
         .List { from, to, .. } => to > from,
         .Dict(id) => id != NO_ID && !h.dicts[id].is_empty(),
         .Words(words) => !words.is_empty(),
-        .Finding(_) => true,
+        .Finding { .. } => true,
         .Boxed(inner) => go_true(h, inner),
     }
 }
@@ -354,8 +354,8 @@ priv fn Render.fields(mut r: Render, t: Template, dot: GoValue, base: GoValue, n
         let inner = v.unboxed()
         v = match inner {
             .None => fail r.bad(t, "nil pointer evaluating $outer.$name"),
-            .Finding(row) => {
-                let wants: Option<u64> = match name { "Redact" | "AddRequiredFindings" => .Some(1), "PrintRequiredFindings" => .Some(0), _ => .None }
+            .Finding { row, loose } => {
+                let wants: Option<u64> = if loose { .None } else { match name { "Redact" | "AddRequiredFindings" => .Some(1), "PrintRequiredFindings" => .Some(0), _ => .None } }
                 if wants is .Some(n) {
                     if given != n { fail r.bad(t, "wrong number of args for $name: want $n got $given") }
                     fail r.bad(t, "function $name has 0 return values; should be 1 or 2")

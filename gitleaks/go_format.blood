@@ -18,8 +18,8 @@ enum GoValue {
     Dict(u64),
     /// A `map[string]string`.
     Words(Vec<(Vec<u8>, Vec<u8>)>),
-    /// A row in `GoHeap`.
-    Finding(u64),
+    /// A row in `GoHeap`. A `loose` one is a copy that was in an `interface {}`, and has no methods.
+    Finding { row: u64, loose: bool },
     /// The empty `Fragment` of a finding.
     NoFragment,
     /// A value that Go has as an `interface {}`.
@@ -77,7 +77,12 @@ fn GoHeap.keys(h: GoHeap, id: u64) -> Vec<Vec<u8>> {
 }
 
 /// What is in an `interface {}`, or the value itself.
-fn GoValue.unboxed(v: GoValue) -> GoValue { if v is .Boxed(inner) { inner.clone() } else { v.clone() } }
+fn GoValue.unboxed(v: GoValue) -> GoValue {
+    match v {
+        .Boxed(inner) => if inner is .Finding { row, .. } { GoValue.Finding { row, loose: true } } else { inner.clone() },
+        _ => v.clone(),
+    }
+}
 
 /// The type like Go's `%T`.
 fn GoValue.type_name(v: GoValue) -> str {
@@ -101,7 +106,7 @@ fn GoValue.type_name(v: GoValue) -> str {
         },
         .Dict(_) => "map[string]interface {}",
         .Words(_) => "map[string]string",
-        .Finding(_) => "report.Finding",
+        .Finding { .. } => "report.Finding",
         .NoFragment => "*sources.Fragment",
         .Boxed(_) => "interface {}",
     }
@@ -112,7 +117,7 @@ fn GoValue.kind_name(v: GoValue) -> str {
         .None => "invalid",
         .List { .. } => "slice",
         .Dict(_) | .Words(_) => "map",
-        .Finding(_) => "struct",
+        .Finding { .. } => "struct",
         .NoFragment => "ptr",
         .Boxed(_) => "interface",
         _ => v.type_name(),
@@ -370,6 +375,20 @@ priv fn GoPrinter.bad_verb(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32) {
 fn GoPrinter.print(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32) {
     if v is .Boxed(inner) { return p.print(h, inner, verb) }
     if verb == 'T' { return p.string(std.bytes.of_str(v.type_name())) }
+    if verb == 'w' || verb == 'p' {
+        match v {
+            .List { .. } | .Dict(_) | .Words(_) | .Finding { .. } | .NoFragment => {
+                if verb == 'w' || v is .Finding { .. } { return p.bad_verb(h, v, verb) }
+                // Go prints an address, which is different every time.
+                let sharp = p.sharp
+                p.sharp = !sharp
+                p.integer(false, if v is .NoFragment { 0 } else { 0x14000000000 }, 'x', false)
+                p.sharp = sharp
+                return
+            },
+            _ => {},
+        }
+    }
     match v {
         .None => if verb == 'v' { p.pad(b"<nil>") } else { p.bad_verb(h, v, verb) },
         .Bool(on) => if verb == 'v' || verb == 't' { p.pad(std.bytes.of_str(if on { "true" } else { "false" })) } else { p.bad_verb(h, v, verb) },
@@ -433,7 +452,7 @@ fn GoPrinter.print(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32) {
             }
             p.out.push(if p.sharp_v { '}' } else { ']' })
         },
-        .Finding(row) => {
+        .Finding { row, .. } => {
             if p.sharp_v { p.out.push_bytes(b"report.Finding") }
             p.out.push('{')
             for i in 0..h.rows[row].len() {
@@ -448,12 +467,7 @@ fn GoPrinter.print(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32) {
         },
         .NoFragment => match verb {
             'v' => if p.sharp_v { p.out.push_bytes(b"(*sources.Fragment)(nil)") } else { p.pad(b"<nil>") },
-            'p' | 'b' | 'o' | 'd' | 'x' | 'X' => {
-                let sharp = p.sharp
-                if verb == 'p' { p.sharp = !sharp }
-                p.integer(false, 0, if verb == 'p' { 'x' } else { verb }, false)
-                p.sharp = sharp
-            },
+            'b' | 'o' | 'd' | 'x' | 'X' => { let _ = p.integer(false, 0, verb, false) },
             _ => p.bad_verb(h, v, verb),
         },
         .Boxed(_) => {},
