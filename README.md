@@ -39,8 +39,15 @@ values isn't here.
 
 ## Use the libraries
 
+`gitleaks` reads time zone files through Blood's `time` package. Allow that in your `package.blood`, and `ffi`:
+
+```blood
+    ffi: Ffi {}
+    grants: [Grant { via: ["gitleaks", "time"], caps: [.Fs] }]
+```
+
 ```sh
-blood pkg add github:Siemko/gitleaks-blood@v8.30.1 --name gitleaks --path gitleaks --caps .Clock,.Env,.Fs,.Process,.Random --allow-ffi
+blood pkg add github:Siemko/gitleaks-blood@v8.30.1 --name gitleaks --path gitleaks --caps .Clock,.Env,.Fs,.Process,.Random,.Scheduler --allow-ffi
 blood pkg add github:Siemko/gitleaks-blood@v8.30.1 --name envspec --path envspec --caps .Process
 ```
 
