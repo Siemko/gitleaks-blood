@@ -547,6 +547,7 @@ fn call_function(mut h: GoHeap, name: str, given: Vec<GoValue>) -> GoValue needs
             text_value("${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}")
         },
         "derivePassword" => GoValue.Str(derive_password(as_int(a[0]).to_u32(), text_at(a, 1), text_at(a, 2), text_at(a, 3), text_at(a, 4))),
+        "genPrivateKey" => GoValue.Str(make_key_text(text_at(a, 0))?),
         "bcrypt" => text_value(bcrypt_text(text_at(a, 0))?),
         "htpasswd" => {
             let user = text_at(a, 0)

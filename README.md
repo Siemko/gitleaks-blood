@@ -91,7 +91,7 @@ pub fn main() fails { gitleaks.BadConfig, envspec.SyntaxError, std.sys.IoError }
   about text that isn't valid UTF-8 and about newer Unicode characters. The port follows Go's `regexp`, with the
   tables of Unicode 16.
 - **Order.** Findings come sorted by path. The original's order changes from run to run.
-- **Report templates.** `genPrivateKey`, the functions for certificates and `buildCustomCert` say that they aren't
+- **Report templates.** The functions for certificates (`genCA` and the like) and `buildCustomCert` say that they aren't
   supported yet. `keys` and `values` are sorted, which is random in Go.
   Putting a map into itself with `set` is an error instead of a crash. A time printed with a verb that doesn't fit
   shows `<nil>` where Go shows its tables for the time zone.

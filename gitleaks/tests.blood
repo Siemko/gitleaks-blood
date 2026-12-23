@@ -703,3 +703,21 @@ test "bcrypt makes the hashes that others do" {
     std.test.assert_eq_str("three characters", bcrypt_with(b"U*U", salt, 5), "$$2a$$05$$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW")
     std.test.assert_eq_str("four characters", bcrypt_with(b"U*U*", salt, 5), "$$2a$$05$$CCCCCCCCCCCCCCCCCCCCC.VGOzA784oUp/Z0DY336zx7pLYAy0lwK")
 }
+
+test "large numbers for keys" {
+    let p = go_curve("P-256").p
+    let m = Modulus.new(p)
+    let less = p.sub(std.bigint.BigInt.one())
+    // Fermat: any number to the power of p - 1 leaves 1, and to p - 2 its inverse.
+    for hex in ["2", "ffffffffffffffffffffffff", "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b"] {
+        let n = big(hex)
+        std.test.assert_eq_str("power of $hex", m.pow(n, less).to_str(), "1")
+        std.test.assert_eq_str("inverse of $hex", m.pow(n, less.sub(std.bigint.BigInt.one())).to_str(), (big_inverse(n, p) ?? big("0")).to_str())
+    }
+    std.test.assert_eq_str("no inverse", if big_inverse(big("6"), big("9")) is .Some(_) { "one" } else { "none" }, "none")
+}
+
+test "the public point of a key" {
+    let want = "047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1"
+    std.test.assert_eq_str("two", std.enc.hex_str(ec_public(go_curve("P-256"), big("2"))), want)
+}

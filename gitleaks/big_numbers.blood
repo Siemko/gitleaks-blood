@@ -1,0 +1,292 @@
+/// The arithmetic behind the keys that report templates can make: powers modulo a large number, inverses,
+/// primes and elliptic curves. It takes no care to hide its timing.
+namespace gitleaks
+
+fn big_of(b: [u8]) -> std.bigint.BigInt { if b.is_empty() { std.bigint.BigInt.zero() } else { std.bigint.BigInt.parse_radix(std.enc.hex_str(b), 16) catch { _ => std.bigint.BigInt.zero() } } }
+
+fn big(hex: str) -> std.bigint.BigInt { std.bigint.BigInt.parse_radix(hex, 16) catch { _ => std.bigint.BigInt.zero() } }
+
+/// The bytes of a positive number, with zeros in front to reach at least `len`.
+fn big_bytes(n: std.bigint.BigInt, len: u64) -> Vec<u8> {
+    let hex = std.bytes.of_str(n.to_str_radix(16))
+    let out: Vec<u8> = []
+    if n.is_zero() { hex = [] }
+    let size = (hex.len() + 1) / 2
+    for _ in size..std.num.max(len, size) { out.push(0) }
+    let odd = hex.len() % 2
+    for i in 0..size {
+        let high: u8 = if i == 0 && odd == 1 { 0 } else { hex_digit_value(hex[2 * i - odd]) }
+        out.push(high << 4 | hex_digit_value(hex[2 * i + 1 - odd]))
+    }
+    out
+}
+
+priv fn hex_digit_value(c: u8) -> u8 { if c <= '9' { c - '0' } else { (c | 32) - 'a' + 10 } }
+
+fn big_mod(a: std.bigint.BigInt, m: std.bigint.BigInt) -> std.bigint.BigInt {
+    let r = a.rem(m) catch { _ => std.bigint.BigInt.zero() }
+    if r.is_neg() { r.add(m) } else { r }
+}
+
+fn big_div(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt { a.div(b) catch { _ => std.bigint.BigInt.zero() } }
+
+fn big_same(a: std.bigint.BigInt, b: std.bigint.BigInt) -> bool { a.sub(b).is_zero() }
+
+fn big_gcd(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    let (x, y) = (a.clone(), b.clone())
+    while !y.is_zero() {
+        let r = big_mod(x, y)
+        x = std.mem.replace(mut y, r)
+    }
+    x
+}
+
+/// What gives 1 when multiplied with `a` modulo `m`, if there is such a number.
+fn big_inverse(a: std.bigint.BigInt, m: std.bigint.BigInt) -> Option<std.bigint.BigInt> {
+    let (r, next) = (m.clone(), big_mod(a, m))
+    let (t, after) = (std.bigint.BigInt.zero(), std.bigint.BigInt.one())
+    while !next.is_zero() {
+        let q = big_div(r, next)
+        let rest = r.sub(q.mul(next))
+        r = std.mem.replace(mut next, rest)
+        let step = t.sub(q.mul(after))
+        t = std.mem.replace(mut after, step)
+    }
+    if big_same(r, std.bigint.BigInt.one()) { .Some(big_mod(t, m)) } else { .None }
+}
+
+/// The words of a number, the lowest first.
+priv fn big_words(n: std.bigint.BigInt, len: u64) -> Vec<u64> {
+    let b = big_bytes(n, len * 8)
+    [std.bytes.load_u64_be(b, b.len() - 8 * (i + 1)) for i in 0..len]
+}
+
+/// An odd modulus, for Montgomery's way to multiply.
+struct Modulus {
+    n: std.bigint.BigInt
+    words: Vec<u64>
+    /// Minus the inverse of the lowest word.
+    low: u64
+    /// `2^(64 * words)` and its square.
+    one: Vec<u64>
+    square: Vec<u64>
+}
+
+@overflow(wrap)
+fn Modulus.new(n: std.bigint.BigInt) -> Modulus {
+    let len = (n.bit_len() + 63) / 64
+    let words = big_words(n, len)
+    let x = words[0]
+    for _ in 0..5 { x = x * (2 - words[0] * x) }
+    let one = big_mod(std.bigint.BigInt.one().shl(64 * len), n)
+    let square = big_mod(one.mul(one), n)
+    Modulus { n: n.clone(), low: 0 - x, one: big_words(one, len), square: big_words(square, len), words }
+}
+
+@inline(always)
+priv fn one_if(b: bool) -> u64 { if b { 1 } else { 0 } }
+
+/// Multiply into `out`, which has room for two more words.
+@overflow(wrap)
+priv fn Modulus.times(m: Modulus, a: [u64], b: [u64], mut out: Vec<u64>) {
+    let len = m.words.len()
+    let n = m.words.view_of()
+    for i in 0..len + 2 { out[i] = 0 }
+    for i in 0..len {
+        let carry: u64 = 0
+        let by = a[i]
+        for k in 0..len {
+            let w = by.mul_wide(b[k])
+            let (x, c) = std.u64.carrying_add(w.lo, out[k], false)
+            let (y, d) = std.u64.carrying_add(x, carry, false)
+            out[k] = y
+            carry = w.hi + one_if(c) + one_if(d)
+        }
+        let (x, c) = std.u64.carrying_add(out[len], carry, false)
+        out[len] = x
+        out[len + 1] = one_if(c)
+        let by = out[0] * m.low
+        let w = by.mul_wide(n[0])
+        let (_, c) = std.u64.carrying_add(w.lo, out[0], false)
+        carry = w.hi + one_if(c)
+        for k in 1..len {
+            let w = by.mul_wide(n[k])
+            let (x, c) = std.u64.carrying_add(w.lo, out[k], false)
+            let (y, d) = std.u64.carrying_add(x, carry, false)
+            out[k - 1] = y
+            carry = w.hi + one_if(c) + one_if(d)
+        }
+        let (x, c) = std.u64.carrying_add(out[len], carry, false)
+        out[len - 1] = x
+        out[len] = out[len + 1] + one_if(c)
+    }
+    let less = false
+    if out[len] == 0 {
+        for i in 0..len {
+            let k = len - 1 - i
+            if out[k] != n[k] {
+                less = out[k] < n[k]
+                break
+            }
+        }
+    }
+    if less { return }
+    let borrow = false
+    for k in 0..len {
+        let (x, c) = std.u64.borrowing_sub(out[k], n[k], borrow)
+        out[k] = x
+        borrow = c
+    }
+    out[len] = 0
+}
+
+/// `base^e` in Montgomery's form, four bits of `e` at a time.
+priv fn Modulus.raise(m: Modulus, base: std.bigint.BigInt, e: std.bigint.BigInt) -> Vec<u64> {
+    let len = m.words.len()
+    let spare: Vec<u64> = Vec.filled(len + 2, 0u64)
+    m.times(big_words(big_mod(base, m.n), len), m.square, mut spare)
+    let powers: Vec<Vec<u64>> = [m.one.clone(), spare.clone()]
+    for i in 2u64..16u64 {
+        m.times(powers[i - 1], powers[1], mut spare)
+        powers.push(spare.clone())
+    }
+    let at = m.one.clone()
+    at.push(0)
+    at.push(0)
+    for b in big_bytes(e, 1) {
+        for digit in [b >> 4, b & 15] {
+            for _ in 0..4 {
+                m.times(at, at, mut spare)
+                std.mem.swap(mut at, mut spare)
+            }
+            if digit > 0 {
+                m.times(at, powers[digit.to_u64()], mut spare)
+                std.mem.swap(mut at, mut spare)
+            }
+        }
+    }
+    at
+}
+
+fn Modulus.pow(m: Modulus, base: std.bigint.BigInt, e: std.bigint.BigInt) -> std.bigint.BigInt {
+    let len = m.words.len()
+    let one: Vec<u64> = Vec.filled(len, 0u64)
+    one[0] = 1
+    let out: Vec<u64> = Vec.filled(len + 2, 0u64)
+    m.times(m.raise(base, e), one, mut out)
+    let bytes: Vec<u8> = []
+    for i in 0..len { for k in 0u32..8u32 { bytes.push((out[len - 1 - i] >> (56 - 8 * k) & 255).to_u8()) } }
+    big_of(bytes)
+}
+
+/// The odd primes below 8192.
+priv fn small_primes() -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n: u64 = 3
+    while n < 8192 {
+        let prime = true
+        for p in out {
+            if p * p > n { break }
+            if n % p == 0 {
+                prime = false
+                break
+            }
+        }
+        if prime { out.push(n) }
+        n += 2
+    }
+    out
+}
+
+/// Whether a random large odd number is prime, as sure as the original is.
+fn is_large_prime(b: [u8], small: [u64]) -> bool needs { std.sys.Random } fails { BadTemplate } {
+    for p in small {
+        let r: u64 = 0
+        let i: u64 = 0
+        while i + 4 <= b.len() {
+            r = (r << 32 | std.bytes.load_u32_be(b, i).to_u64()) % p
+            i += 4
+        }
+        if r == 0 { return false }
+    }
+    let n = big_of(b)
+    let m = Modulus.new(n)
+    let less = n.sub(std.bigint.BigInt.one())
+    let twos: u64 = 0
+    let odd = less.clone()
+    while odd.to_u64_wrapping() & 1 == 0 {
+        odd = odd.shr(1)
+        twos += 1
+    }
+    let minus = big_words(n.sub(big_mod(std.bigint.BigInt.one().shl(64 * m.words.len()), n)), m.words.len())
+    let len = m.words.len()
+    for _ in 0..5 {
+        let at = m.raise(big_of(random_bytes(b.len())?), odd)
+        if at[0..len] == m.one.view_of() || at[0..len] == minus.view_of() { continue }
+        let spare: Vec<u64> = Vec.filled(len + 2, 0u64)
+        let fine = false
+        for _ in 1..twos {
+            m.times(at, at, mut spare)
+            std.mem.swap(mut at, mut spare)
+            if at[0..len] == minus.view_of() {
+                fine = true
+                break
+            }
+        }
+        if !fine { return false }
+    }
+    true
+}
+
+/// A curve `y^2 = x^3 + ax + b`.
+struct GoCurve { name: str, size: u64, p: std.bigint.BigInt, a: std.bigint.BigInt, b: std.bigint.BigInt, n: std.bigint.BigInt, x: std.bigint.BigInt, y: std.bigint.BigInt, oid: Vec<u8> }
+
+fn go_curve(name: str) -> GoCurve {
+    let (size, p, b, n, x, y, oid): (u64, str, str, str, str, str, Vec<u8>) = match name {
+        "P-256" => (
+            32, "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff", "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
+            "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+            "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5", [0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7],
+        ),
+        _ => (0, "", "", "", "", "", []),
+    }
+    let p = big(p)
+    GoCurve { name: name.clone(), size, a: p.sub(std.bigint.BigInt.from_u64(3)), b: big(b), n: big(n), x: big(x), y: big(y), oid, p }
+}
+
+/// Add two points of a curve. `None` is the point at infinity.
+priv fn GoCurve.add(c: GoCurve, one: Option<(std.bigint.BigInt, std.bigint.BigInt)>, other: Option<(std.bigint.BigInt, std.bigint.BigInt)>) -> Option<(std.bigint.BigInt, std.bigint.BigInt)> {
+    let .Some((x1, y1)) = one else { return other.clone() }
+    let .Some((x2, y2)) = other else { return one.clone() }
+    let (top, bottom) = if big_same(x1, x2) {
+        if !big_same(y1, y2) || y1.is_zero() { return .None }
+        (x1.mul(x1).mul(std.bigint.BigInt.from_u64(3)).add(c.a), y1.add(y1))
+    } else { (y2.sub(y1), x2.sub(x1)) }
+    let slope = big_mod(top.mul(big_inverse(bottom, c.p) ?? std.bigint.BigInt.zero()), c.p)
+    let x = big_mod(slope.mul(slope).sub(x1).sub(x2), c.p)
+    let y = big_mod(slope.mul(x1.sub(x)).sub(y1), c.p)
+    .Some((x, y))
+}
+
+/// Multiply a point.
+fn GoCurve.times(c: GoCurve, point: Option<(std.bigint.BigInt, std.bigint.BigInt)>, by: std.bigint.BigInt) -> Option<(std.bigint.BigInt, std.bigint.BigInt)> {
+    let out: Option<(std.bigint.BigInt, std.bigint.BigInt)> = .None
+    for b in big_bytes(by, 1) {
+        for k in 0u8..8u8 {
+            out = c.add(out, out)
+            if b >> (7 - k) & 1 == 1 { out = c.add(out, point) }
+        }
+    }
+    out
+}
+
+/// A number from 1 up to what is below `n`.
+fn random_scalar(n: std.bigint.BigInt) -> std.bigint.BigInt needs { std.sys.Random } fails { BadTemplate } {
+    while true {
+        let b = random_bytes((n.bit_len() + 7) / 8)?
+        if n.bit_len() % 8 != 0 { b[0] = b[0] >> (8 - n.bit_len() % 8).to_u8() }
+        let k = big_of(b)
+        if !k.is_zero() && k.sub(n).is_neg() { return k }
+    }
+    std.bigint.BigInt.one()
+}
