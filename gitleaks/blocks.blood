@@ -8,7 +8,8 @@ priv fn missing(left: u64, fault: str) -> str { if left == 0 { fault.clone() } e
 /// Unpack an LZ4 frame. What comes after the first one is left out.
 fn unlz4(input: [u8], fault: str) -> Stream {
     let s = Stream {}
-    s.end = End { fault: lz4_frame(input, fault, mut s.text), late: true }
+    let wrong = lz4_frame(input, fault, mut s.text)
+    s.end = End { again: "$wrong[readState]", fault: wrong, late: true }
     s
 }
 

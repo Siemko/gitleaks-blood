@@ -291,23 +291,31 @@ fn Detector.scan_stream(d: Detector, mut s: Scanner, text: [u8], cuts: [u64], ba
     let ahead: u64 = 0
     let lines: i64 = 0
     let reads = Reads { cuts, next: 0, base, len: text.len() }
+    let fault = end.fault.clone()
     while true {
         let late = false
         if ahead == at {
-            if at == text.len() {
-                if !end.fault.is_empty() { s.logs.say(.Error, "", stream_fields(origin, "could not read file: ${end.fault}")) }
+            if !fault.is_empty() && at + CHUNK > text.len() { reads.len = std.num.min(reads.len, std.num.max(at, end.sure)) }
+            if at == reads.len {
+                if !end.fault.is_empty() { s.logs.say(.Error, "", stream_fields(origin, "could not read file: $fault")) }
                 return at > 0 || !end.fault.is_empty()
             }
             ahead = reads.stop(at, CHUNK)
-            late = ahead == text.len() && end.late && !end.fault.is_empty()
+            if text.len() > end.most {
+                reads.len = last_read(cuts, base, text.len(), at, ahead, end.most)
+                ahead = std.num.min(ahead, reads.len)
+                if ahead == at { continue }
+            }
+            late = ahead == reads.len && at + CHUNK > text.len() && end.late && !end.fault.is_empty()
+            if late && !end.again.is_empty() { fault = end.again.clone() }
         }
         if lines == 0 && binary_kind(text[at..ahead]) is .Some(kind) {
             s.logs.say(.Debug, "skipping binary file", [text_field("mime_type", kind), text_field("path", origin.file)])
             return at > 0
         }
-        let (stop, dry) = safe_end(text, at, ahead)
+        let (stop, dry) = safe_end(text[0..reads.len], at, ahead)
         if dry && !end.fault.is_empty() {
-            s.logs.say(.Error, "", stream_fields(origin, "could not read file: could not read until safe boundary: ${end.fault}"))
+            s.logs.say(.Error, "", stream_fields(origin, "could not read file: could not read until safe boundary: $fault"))
             return true
         }
         // Bytes are read ahead one block at a time.
@@ -335,6 +343,19 @@ priv fn Reads.stop(mut r: Reads, at: u64, most: u64) -> u64 {
     let end = std.num.min(at + most, r.len)
     while r.next < r.cuts.len() && r.cuts[r.next] <= r.base + at { r.next += 1 }
     if r.next < r.cuts.len() { std.num.min(end, r.cuts[r.next] - r.base) } else { end }
+}
+
+/// Where the last of the small reads after the one from `at` to `ahead` ends that doesn't go past `most`.
+fn last_read(cuts: [u64], base: u64, len: u64, at: u64, ahead: u64, most: u64) -> u64 {
+    if ahead > most { return at }
+    let reads = Reads { cuts, next: 0, base, len }
+    let from = ahead
+    while from < len {
+        let to = reads.stop(from, READ_AHEAD)
+        if to > most { break }
+        from = to
+    }
+    from
 }
 
 /// Where reads of at most this size end.

@@ -148,6 +148,29 @@ priv fn Prefixes.look(w: Prefixes, bits: u64) -> (u64, u64) {
     (258, 0)
 }
 
+/// The number and length of the word that means nothing which `bits` start with. The original numbers
+/// them in the order in which it comes across them in the tree. Tells whether there are words below
+/// `word`, which has `n` bits.
+priv fn Prefixes.name(w: Prefixes, bits: u64, word: i64, n: u64, mut next: u64, mut found: (u64, u64)) -> bool {
+    if n > w.most { return false }
+    let here = n == 0 || (bits >> (64 - n)).to_i64() == word
+    if n >= w.least && word <= w.limits[n] {
+        let place = word - w.bases[n]
+        if place < 0 || place >= w.symbols.len().to_i64() {
+            if here { found = (next, n) }
+            next += 1
+        }
+        return true
+    }
+    let left = w.name(bits, word << 1, n + 1, mut next, mut found)
+    let right = w.name(bits, word << 1 | 1, n + 1, mut next, mut found)
+    if left != right {
+        if here && (bits >> (63 - n) & 1 == 1) == left { found = (next, n + 1) }
+        next += 1
+    }
+    left || right
+}
+
 /// Unpack a block. `false` when it stops where the length of a run should be.
 @overflow(wrap)
 priv fn BigBits.block(mut b: BigBits, size: u64, mut links: Vec<u32>, mut out: Vec<u8>) -> bool fails { Broken } {
@@ -219,7 +242,12 @@ priv fn BigBits.block(mut b: BigBits, size: u64, mut links: Vec<u32>, mut out: V
             let n = entry & 31
             if n == 0 {
                 let (far, len) = w.look(b.bits)
-                if len == 0 && b.count >= w.most { fail corrupted("invalid prefix symbol: $far") }
+                if len == 0 {
+                    let next: u64 = 258
+                    let found: (u64, u64) = (0, 64)
+                    let _ = w.name(b.bits, 0, 0, mut next, mut found)
+                    if found.1 <= b.count { fail corrupted("invalid prefix symbol: ${found.0}") }
+                }
                 symbol = far
                 n = if len == 0 { 64 } else { len }
             }

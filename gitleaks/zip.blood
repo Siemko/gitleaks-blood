@@ -157,27 +157,16 @@ fn ZipEntry.open(e: ZipEntry, text: [u8]) -> Stream fails { Broken } {
         },
         12 => { s = bunzip2(input, "") },
         93 => { s = unzstd(input, "") },
-        95 => { s = unxz(input, "") ?? fail Broken { reason: "xz: invalid header magic bytes" } },
+        95 => { s = unxz(input, [], 0, End {}) ?? fail Broken { reason: "xz: invalid header magic bytes" } },
         _ => fail Broken { reason: "zip: unsupported compression algorithm" },
     }
     let len = s.text.len()
-    if len > e.size {
-        s.drop_last(e.size)
-        s.end = End { fault: "zip: not a valid zip file" }
-    } else if s.end.fault.is_empty() {
+    if len > e.size { s.end = End { fault: "zip: not a valid zip file", most: e.size } } else if s.end.fault.is_empty() {
         if len < e.size {
-            if s.end.late { s.drop_last(len - 1) }
-            s.end = End { fault: "unexpected EOF" }
+            s.end = End { fault: "unexpected EOF", most: if s.end.late { len - 1 } else { std.u64.MAX } }
         } else { s.end.fault = e.check(text, to, std.hash.crc32(s.text)) }
     }
     s
-}
-
-/// Leave out the read that goes past `most`, which gives nothing.
-priv fn Stream.drop_last(mut s: Stream, most: u64) {
-    let keep: u64 = 0
-    for cut in s.cuts { if cut <= most { keep = cut } }
-    s.text.truncate(keep)
 }
 
 /// What is wrong with the sum of an entry.

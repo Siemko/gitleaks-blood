@@ -103,7 +103,7 @@ def check(job):
         x, y = a[key], b[key]
         if isinstance(x, list) and isinstance(y, list):
             x, y = [i for i in x if i not in y], [i for i in y if i not in x]
-        text.append(f"  {key}\n    ref {str(x)[:1200]}\n    new {str(y)[:1200]}")
+        text.append(f"  {key}\n    ref {str(x)[:args.width]}\n    new {str(y)[:args.width]}")
     return index, "\n".join(text)
 
 # What the cases are made of.
@@ -282,7 +282,17 @@ def pack_members(data, rng, pack=lambda d: gzip.compress(d)):
     cut = rng.randint(0, len(data))
     return pack(data[:cut]) + pack(data[cut:])
 
-SQUEEZERS = {"gz": lambda d, rng: gzip.compress(d, rng.randint(0, 9)), "flushed.gz": pack_flushed, "members.gz": pack_members, "zz": lambda d, rng: zlib.compress(d, rng.randint(0, 9)), "xz": lambda d, rng: lzma.compress(d),
+def pack_xz(data, rng):
+    """Xz with odd settings, and sometimes more than one stream."""
+    out = b""
+    for part in (data,) if rng.random() < .7 else (data[:len(data) // 2], data[len(data) // 2:]):
+        lc = rng.randint(0, 4)
+        filters = [{"id": lzma.FILTER_LZMA2, "preset": rng.randint(0, 6), "dict_size": rng.choice([4096, 1 << 16, 3 << 20, 1 << 26]), "lc": lc, "lp": rng.randint(0, 4 - lc), "pb": rng.randint(0, 4)}]
+        for _ in range(rng.choice([0, 0, 1, 2])): filters.insert(0, rng.choice([{"id": lzma.FILTER_DELTA, "dist": rng.randint(1, 256)}] + [{"id": i} for i in range(lzma.FILTER_X86, lzma.FILTER_SPARC + 1)]))
+        out += lzma.compress(part, check=rng.choice([lzma.CHECK_NONE, lzma.CHECK_CRC32, lzma.CHECK_CRC64, lzma.CHECK_SHA256]), filters=filters) + b"\0" * rng.choice([0, 0, 0, 4, 8, 3])
+    return out
+
+SQUEEZERS = {"gz": lambda d, rng: gzip.compress(d, rng.randint(0, 9)), "flushed.gz": pack_flushed, "members.gz": pack_members, "zz": lambda d, rng: zlib.compress(d, rng.randint(0, 9)), "xz": lambda d, rng: lzma.compress(d), "odd.xz": pack_xz,
              "bz2": lambda d, rng: bz2.compress(d, rng.randint(1, 9)), "members.bz2": functools.partial(pack_members, pack=bz2.compress), "zst": piped("zstd", "-c"), "lz4": piped("lz4", "-c"), "linked.lz4": piped("lz4", "-c", "-BD", "-B4"), } | {k: piped(PACK, k) for k in ("br", "sz", "mz", "lz")}
 SQUEEZERS = {k: v for k, v in SQUEEZERS.items() if v}
 
@@ -387,6 +397,17 @@ def packed_cases(rng, args):
         return name, damage(data, rng) if rng.random() < .12 else data
     for _ in range(args.count): yield Case(["dir", "-l", "debug", "-r", "-", "-f", "json", "--max-archive-depth", rng.choice("123456")], dict(thing(rng.randint(1, 3)) for _ in range(rng.randint(1, 3))))
 
+def damaged_cases(rng, args):
+    """Broken files of one kind each."""
+    rules = samples(args)
+    kinds = [k for k in (*SQUEEZERS, *BUNDLERS) if not args.kinds or k in args.kinds.split(",")]
+    for i in range(args.count):
+        text = b"".join(random_text(rng, rules) + rng.choice([b"\n", b"\n\n", b" x" * rng.randint(0, 9_000)]) for _ in range(rng.randint(1, 12)))
+        kind = kinds[i % len(kinds)]
+        data = SQUEEZERS[kind](text, rng) if kind in SQUEEZERS else BUNDLERS[kind]({"a.txt": text, "b/c.py": random_text(rng, rules)}, rng)
+        for _ in range(rng.choice([1, 1, 1, 2, 3])): data = damage(data, rng)
+        yield Case(["dir", "-l", "debug", "-r", "-", "-f", "json", "--max-archive-depth", "3"], {f"a.{kind}": data} if rng.random() < .7 else {"o.tar": pack_tar({f"a.{kind}": data, "z": SAMPLE.encode()}, rng)})
+
 # Random text that rules are likely to match.
 
 def load_rules(args):
@@ -487,7 +508,7 @@ def random_cases(rng, args):
         if rng.random() < .1: argv += [f"--redact={rng.randint(0, 110)}"]
         yield Case(argv, files, setup=setup)
 
-GROUPS = {"flags": flag_cases, "text": text_cases, "config": config_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "random": random_cases}
+GROUPS = {"flags": flag_cases, "text": text_cases, "config": config_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "damaged": damaged_cases, "random": random_cases}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -497,6 +518,8 @@ def main():
     p.add_argument("--src", default=os.path.join(ROOT, "upstream"))
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--count", type=int, default=2000)
+    p.add_argument("--width", type=int, default=1200)
+    p.add_argument("--kinds", default="", help="for `damaged`: the formats, with commas")
     p.add_argument("--show", type=int, default=10)
     args = p.parse_args()
     args.ref, args.new, args.src = map(os.path.abspath, (args.ref, args.new, args.src))

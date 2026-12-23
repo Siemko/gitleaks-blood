@@ -35,7 +35,8 @@ fn Detector.unpack(d: Detector, mut s: Scanner, p: Packed, origin: Origin, mut s
         return true
     }
     let .Some(squeeze) = packing.squeeze else { return d.unpack_bundle(mut s, p, full, p.text, p.cuts, p.base, p.end, packing, origin, mut seen, mut out) }
-    let stream = unsqueeze(squeeze, p.text, p.cuts, p.base, p.end.fault)
+    let len = if p.text.len() > p.end.most { last_read(p.cuts, p.base, p.text.len(), 0, 0, p.end.most) } else { p.text.len() }
+    let stream = unsqueeze(squeeze, p.text[0..len], p.cuts, p.base, p.end)
     if packing.bundle is .Some(b) {
         // These have to be read from the end, which isn't possible here.
         if b == .Zip || b == .SevenZip { return false }
@@ -112,13 +113,14 @@ priv fn Detector.is_skipped(d: Detector, mut s: Scanner, p: Packed, full: [u8], 
 }
 
 /// Unpack a compressed file. Nothing when it can't even be opened.
-priv fn unsqueeze(kind: Squeeze, input: [u8], cuts: [u64], base: u64, fault: str) -> Option<Stream> {
+priv fn unsqueeze(kind: Squeeze, input: [u8], cuts: [u64], base: u64, end: End) -> Option<Stream> {
+    let fault = end.fault
     match kind {
         .Gzip => gunzip(input, fault),
         .Zlib => unzlib(input, fault),
         .Bzip2 => .Some(bunzip2(input, fault)),
         .Zstd => .Some(unzstd(input, fault)),
-        .Xz => unxz(input, fault),
+        .Xz => unxz(input, cuts, base, end),
         .Lzip => unlzip(input, fault),
         .Brotli => .Some(unbrotli(input, cuts, base, fault)),
         .Lz4 => .Some(unlz4(input, fault)),
@@ -140,13 +142,4 @@ fn unzstd(input: [u8], fault: str) -> Stream {
         }
     } }
     s
-}
-
-fn unxz(input: [u8], fault: str) -> Option<Stream> {
-    if input.len() < 12 || input[0..6] != b"\xfd7zXZ\0" { return .None }
-    let s = Stream {}
-    try { let _ = xz.decompress_into(input, xz.Options { max_out: std.u64.MAX, max_dict: std.u64.MAX, max_blocks: std.u64.MAX }, mut s.text)? } catch { e => {
-        s.end.fault = if e == .Truncated { "xz: data is truncated or corrupt" } else { "xz: data is corrupt" }
-    } }
-    .Some(s)
 }

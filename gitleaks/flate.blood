@@ -16,6 +16,12 @@ struct End {
     fault: str = ""
     /// Whether the last read already tells about the end.
     late: bool = false
+    /// What is said when it is read again after that, if that is something else.
+    again: str = ""
+    /// A read that runs into the fault gets nothing after this place.
+    sure: u64 = std.u64.MAX
+    /// A read that goes past this place gets nothing at all.
+    most: u64 = std.u64.MAX
 }
 
 /// The window of deflate. A full one is handed out.
@@ -30,8 +36,8 @@ fn inflate(input: [u8], mut at: u64, fault: str, mut s: Stream) {
     let options = std.compress.deflate.Options { max_out: std.u64.MAX, max_blocks: std.u64.MAX, size_hint: 4 * (input.len() - at) }
     let consumed: u64 = try { std.compress.deflate.inflate_consumed_into(input[at..input.len()], options, WINDOW, mut s.text)?.consumed } catch { _ => 0 }
     // An empty stored block makes the reader stop early, unless it is the last thing.
-    let body = at + std.num.max(consumed, 5) - 5
-    let flushes = std.bytes.find(input, at, body, b"\0\0\xff\xff") < body
+    let last = at + std.num.max(consumed, 2) - 2
+    let flushes = std.bytes.find(input, at, last, b"\0\0\xff\xff") < last
     if consumed == 0 || flushes {
         s.text.truncate(start)
         let f = Flate.new(at, start)
