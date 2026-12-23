@@ -32,6 +32,8 @@ struct Lzma {
     /// Where the text starts that can be copied from, and how far back a copy may go.
     base: u64
     reach: u64
+    /// How many mistakes were told already. After those it goes on.
+    past: u64
 }
 
 /// How a run of LZMA ended.
@@ -40,7 +42,7 @@ enum LzmaEnd { Full, Marker, Wrong }
 
 /// `properties` is the byte in which the three numbers of the format are.
 fn Lzma.new(properties: u8, base: u64) -> Option<Lzma> {
-    let l = Lzma { odds: [], state: 0, reps: [0; 4], literal_bits: 0, literal_mask: 0, place_mask: 0, range: 0, code: 0, at: 0, base, reach: std.u64.MAX }
+    let l = Lzma { odds: [], state: 0, reps: [0; 4], literal_bits: 0, literal_mask: 0, place_mask: 0, range: 0, code: 0, at: 0, base, reach: std.u64.MAX, past: 0 }
     if l.setup(properties) { .Some(l) } else { .None }
 }
 
@@ -153,8 +155,8 @@ fn Lzma.step(mut l: Lzma, input: [u8], limit: u64, mut out: Vec<u8>) -> LzmaEnd 
         let from = LITERALS + 0x300 * (((done & l.literal_mask) << l.literal_bits) + (last >> (8 - l.literal_bits)))
         let n: u64 = 1
         if l.state >= 7 {
-            if l.reps[0] >= done { return .Wrong }
-            let other = out[out.len() - 1 - l.reps[0]].to_u64()
+            // Only after a mistake can it be too far back.
+            let other: u64 = if l.reps[0] < done { out[out.len() - 1 - l.reps[0]].to_u64() } else { 0 }
             while n < 0x100 {
                 let expected = other >> 7 & 1
                 other <<= 1
@@ -186,7 +188,6 @@ fn Lzma.step(mut l: Lzma, input: [u8], limit: u64, mut out: Vec<u8>) -> LzmaEnd 
             if far == 0xffff_ffff { return .Marker }
         }
     } else {
-        if done == 0 { return .Wrong }
         let short = false
         if l.bit(input, IS_REP0 + l.state) == 0 {
             short = l.bit(input, IS_REP0_LONG + l.state * 16 + place) == 0
@@ -246,27 +247,30 @@ priv fn Lzma.run(mut l: Lzma, input: [u8], size: Option<u64>, room: u64, ended: 
             out.truncate(before)
             return ended.clone()
         }
-        match step {
-            .Marker => {
-                if l.code != 0 { return "lzma: data after end of stream marker" }
-                if size is .Some(n) && n != out.len() - start { return WRONG_SIZE }
-                break
-            },
-            .Wrong => return "writeMatch: distance out of range",
-            .Full => {},
+        let len = out.len() - start
+        let wrong = match step {
+            .Marker => if l.code != 0 { "lzma: data after end of stream marker" } else if size is .Some(n) && n != len { WRONG_SIZE } else { "" },
+            .Wrong => "writeMatch: distance out of range",
+            .Full => "",
         }
-        if size is .Some(n) && out.len() - start >= n {
-            if out.len() - start > n { return WRONG_SIZE }
-            if l.code != 0 {
+        let done = step is .Marker
+        if step is .Full && size is .Some(n) && len >= n {
+            done = true
+            if len > n { wrong = WRONG_SIZE } else if l.code != 0 {
                 // Only the marker may follow.
                 let end = out.len()
                 step = l.step(input, limit, mut out)
                 out.truncate(end)
                 if !l.settle(input) { return ended.clone() }
-                if !(step is .Marker) { return WRONG_SIZE }
+                if !(step is .Marker) { wrong = WRONG_SIZE }
             }
-            break
         }
+        if !wrong.is_empty() {
+            if l.past == 0 { return wrong }
+            l.past -= 1
+            round = out.len()
+        }
+        if done { break }
     }
     sure = out.len()
     ""
@@ -280,14 +284,15 @@ priv fn Lzma.begin(mut l: Lzma, input: [u8], at: u64, ended: str) -> str {
     ""
 }
 
-/// Unpack LZMA that has these properties and size, where the highest one means unknown. Fails when
-/// it can't even start.
-fn unlzma(input: [u8], at: u64, properties: u8, reach: u64, size: u64, ended: str) -> Stream fails { Broken } {
+/// Unpack LZMA that has these properties and size, where the highest one means unknown. Goes on after
+/// `past` mistakes. Fails when it can't even start.
+fn unlzma(input: [u8], at: u64, properties: u8, reach: u64, size: u64, ended: str, past: u64) -> Stream fails { Broken } {
     let l = Lzma.new(properties, 0) ?? fail Broken { reason: "lzma: invalid properties code" }
     if size < std.u64.MAX && size >= 1 << 63 { fail Broken { reason: "LZMA header: uncompressed size out of int64 range" } }
     let wrong = l.begin(input, at, ended)
     if !wrong.is_empty() { fail Broken { reason: wrong } }
     l.reach = std.num.max(reach, LZMA_BLOCK)
+    l.past = past
     let s = Stream {}
     let sure: u64 = 0
     s.end.fault = l.run(input, if size == std.u64.MAX { .None } else { .Some(size) }, l.reach, ended, mut sure, mut s.text)
@@ -299,7 +304,7 @@ fn unlzma(input: [u8], at: u64, properties: u8, reach: u64, size: u64, ended: st
 }
 
 /// Unpack LZMA2, for 7z.
-fn unlzma2(input: [u8], reach: u64) -> Stream {
+fn unlzma2(input: [u8], reach: u64, fault: str) -> Stream {
     let s = Stream {}
     let l = Lzma.new(93, 0) ?? return s
     l.reach = reach
@@ -307,11 +312,11 @@ fn unlzma2(input: [u8], reach: u64) -> Stream {
     // Whether a new dictionary and new properties are due.
     let fresh = true
     let bare = true
-    let cut = "unexpected EOF"
+    let cut = cut_short(fault)
     s.end.fault = "EOF"
     while s.end.fault == "EOF" {
         if at >= input.len() {
-            s.end.fault = cut
+            s.end.fault = cut.clone()
             break
         }
         let kind = input[at].to_u64()
@@ -321,7 +326,7 @@ fn unlzma2(input: [u8], reach: u64) -> Stream {
         }
         let head: u64 = if kind == 0 { 1 } else if kind < 0x80 { 3 } else if kind < 0xc0 { 5 } else { 6 }
         if input.len() - at < head {
-            s.end.fault = cut
+            s.end.fault = cut.clone()
             break
         }
         if kind >= 0xc0 && input[at + 5] >= 225 {
@@ -344,7 +349,7 @@ fn unlzma2(input: [u8], reach: u64) -> Stream {
             let from = at + 3
             at = std.num.min(from + size, input.len())
             s.text.push_bytes(input[from..at])
-            if at - from < size { s.end.fault = cut }
+            if at - from < size { s.end.fault = cut.clone() }
             continue
         }
         size += (kind & 31) << 16
@@ -363,14 +368,15 @@ fn unlzma2(input: [u8], reach: u64) -> Stream {
 }
 
 /// Unpack lzip. Nothing when it doesn't start like it. Like `sorairolake/lzip-go`, this takes the
-/// size from the end of the file and doesn't check the sum.
-fn unlzip(input: [u8], fault: str) -> Option<Stream> {
-    if input.len() < 6 || input[0..4] != b"LZIP" || input[4] != 1 || !fault.is_empty() { return .None }
+/// size from the end of the file and doesn't check the sum. It also doesn't read on when it gets less
+/// than the six bytes of the header at `first`.
+fn unlzip(input: [u8], fault: str, first: u64) -> Option<Stream> {
+    if input.len() < 6 || first < 6 || input[0..4] != b"LZIP" || input[4] != 1 || !fault.is_empty() { return .None }
     let dictionary: u64 = 1 << (input[5] & 31).to_u64()
     dictionary -= dictionary / 16 * (input[5] >> 5).to_u64()
     if dictionary < 4096 || dictionary > 1 << 29 || input.len() < 6 + 16 { return .None }
     let size = std.bytes.load_u64_le(input, input.len() - 16)
-    let s = unlzma(input, 6, 93, dictionary, size, "unexpected EOF") catch { Broken { .. } => return .None }
+    let s = unlzma(input, 6, 93, dictionary, size, "unexpected EOF", 0) catch { Broken { .. } => return .None }
     if s.end.sure < s.text.len() { s.text.truncate(s.end.sure) }
     .Some(s)
 }

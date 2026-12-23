@@ -328,7 +328,7 @@ def pack_7z(files, rng):
             path = os.path.join(folder, "in", name.strip("/").replace("..", "up"))
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "wb") as f: f.write(data)
-        method = rng.choice([[], ["-mx=1"], ["-m0=LZMA"], ["-m0=BZip2"], ["-m0=Deflate"], ["-m0=Copy"], ["-ms=off"], ["-mhc=off"], ["-m0=BCJ", "-m1=LZMA2"], ["-m0=Delta:4", "-m1=LZMA2"], ["-m0=PPMd"], ["-m0=ARM64", "-m1=LZMA2"]])
+        method = rng.choice([[], ["-mx=1"], ["-m0=LZMA"], ["-m0=BZip2"], ["-m0=Deflate"], ["-m0=Copy"], ["-ms=off"], ["-mhc=off"], ["-m0=BCJ", "-m1=LZMA2"], ["-m0=Delta:4", "-m1=LZMA2"], ["-m0=PPMd"], ["-m0=ARM64", "-m1=LZMA2"], ["-m0=BCJ2"], ["-m0=PPC", "-m1=LZMA"], ["-m0=ARM", "-m1=LZMA2"], ["-m0=SPARC", "-m1=Deflate"], ["-psecret"], ["-psecret", "-mhe=on"], ["-m0=LZMA2:d=64k"]])
         subprocess.run([shutil.which("7zz") or "7z", "a", "-mmt=1", *method, "../out.7z", "."], cwd=folder + "/in", check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         with open(folder + "/out.7z", "rb") as f: return f.read()
 

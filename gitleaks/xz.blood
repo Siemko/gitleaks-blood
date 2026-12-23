@@ -35,6 +35,7 @@ fn unxz(input: [u8], cuts: [u64], base: u64, source: End) -> Option<Stream> {
     let wrong = try {
         while true {
             x.stream(input)?
+            x.closed = false
             let from = x.at
             while x.at < input.len() && input[x.at] == 0 { x.at += 1 }
             if x.at == input.len() && !x.fault.is_empty() { fail x.ended() }

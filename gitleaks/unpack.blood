@@ -35,7 +35,7 @@ fn Detector.unpack(d: Detector, mut s: Scanner, p: Packed, origin: Origin, mut s
         return true
     }
     let .Some(squeeze) = packing.squeeze else { return d.unpack_bundle(mut s, p, full, p.text, p.cuts, p.base, p.end, packing, origin, mut seen, mut out) }
-    let len = if p.text.len() > p.end.most { last_read(p.cuts, p.base, p.text.len(), 0, 0, p.end.most) } else { p.text.len() }
+    let len = if p.text.len() > p.end.most { last_read(p.cuts, p.base, p.text.len(), p.end, 0) } else { p.text.len() }
     let stream = unsqueeze(squeeze, p.text[0..len], p.cuts, p.base, p.end)
     if packing.bundle is .Some(b) {
         // These have to be read from the end, which isn't possible here.
@@ -100,6 +100,42 @@ priv fn Detector.unpack_bundle(
                 if !d.unpack(mut s, inner, origin, mut seen, mut out) { return false }
             }
         },
+        .SevenZip => {
+            if !end.fault.is_empty() {
+                s.logs.say(.Error, "could not copy archive file", [text_field("path", full)])
+                return true
+            }
+            let z = read_seven(text) ?? return false
+            for i in 0..z.entries.len() {
+                if z.entries[i].folder { continue }
+                let place: (u64, u64, End) = (0, 0, End {})
+                if !z.entries[i].empty {
+                    let group = z.entries[i].group
+                    z.load(text, group)
+                    place = try { z.find(i)? } catch {
+                        Broken { reason } => {
+                            z.retry(text, group, 0)
+                            s.logs.say(.Error, "could not open archive inner file", [text_field("path", full), ("error", Field.Text { text: reason })])
+                            continue
+                        },
+                    }
+                }
+                let (from, to, end) = move place
+                let name = clean_path(z.entries[i].name)
+                if d.is_skipped(mut s, p, full, name) { continue }
+                s.place = .None
+                let faulty = !end.fault.is_empty()
+                let inner = if z.entries[i].empty { Packed { outer: outer.clone(), path: name, text: [], cuts: [], base: 0, end, depth: p.depth + 1 } } else {
+                    Packed { outer: outer.clone(), path: name, text: z.stream.text[from..to], cuts: z.stream.cuts, base: from, end, depth: p.depth + 1 }
+                }
+                if !d.unpack(mut s, inner, origin, mut seen, mut out) { return false }
+                if !z.entries[i].empty { z.place = s.place ?? (to, 0) }
+                if faulty {
+                    let (group, past) = (z.entries[i].group, z.past + 1)
+                    z.retry(text, group, past)
+                }
+            }
+        },
         _ => {},
     }
     true
@@ -121,7 +157,7 @@ priv fn unsqueeze(kind: Squeeze, input: [u8], cuts: [u64], base: u64, end: End) 
         .Bzip2 => .Some(bunzip2(input, fault)),
         .Zstd => .Some(unzstd(input, fault)),
         .Xz => unxz(input, cuts, base, end),
-        .Lzip => unlzip(input, fault),
+        .Lzip => unlzip(input, fault, first_read(cuts, base, input.len(), end, 6)),
         .Brotli => .Some(unbrotli(input, cuts, base, fault)),
         .Lz4 => .Some(unlz4(input, fault)),
         .Snappy => .Some(unsnappy(input, fault, false)),

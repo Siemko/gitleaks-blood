@@ -290,31 +290,33 @@ fn Detector.scan_stream(d: Detector, mut s: Scanner, text: [u8], cuts: [u64], ba
     // Up to here the text was read ahead, and has to be used up before the next full chunk.
     let ahead: u64 = 0
     let lines: i64 = 0
-    let reads = Reads { cuts, next: 0, base, len: text.len() }
+    let reads = Reads { cuts, next: 0, base, len: text.len(), hold: end.hold, after: end.after, strict: end.most < text.len(), held: end.held }
+    s.place = .None
     let fault = end.fault.clone()
+    let chunk = std.num.min(CHUNK, end.gulp)
     while true {
         let late = false
         if ahead == at {
-            if !fault.is_empty() && at + CHUNK > text.len() { reads.len = std.num.min(reads.len, std.num.max(at, end.sure)) }
+            reads.len = text.len()
+            if !fault.is_empty() && at + chunk > text.len() { reads.len = std.num.min(reads.len, std.num.max(at, end.sure)) }
+            ahead = reads.stop(at, chunk)
+            if text.len() > end.most { reads.len = if ahead > end.most { at } else { last_read(cuts, base, text.len(), end, ahead) } }
             if at == reads.len {
+                s.place = .Some((base + at, reads.held))
                 if !end.fault.is_empty() { s.logs.say(.Error, "", stream_fields(origin, "could not read file: $fault")) }
                 return at > 0 || !end.fault.is_empty()
             }
-            ahead = reads.stop(at, CHUNK)
-            if text.len() > end.most {
-                reads.len = last_read(cuts, base, text.len(), at, ahead, end.most)
-                ahead = std.num.min(ahead, reads.len)
-                if ahead == at { continue }
-            }
-            late = ahead == reads.len && at + CHUNK > text.len() && end.late && !end.fault.is_empty()
+            late = ahead == reads.len && at + chunk > text.len() && end.late && !end.fault.is_empty()
             if late && !end.again.is_empty() { fault = end.again.clone() }
         }
         if lines == 0 && binary_kind(text[at..ahead]) is .Some(kind) {
             s.logs.say(.Debug, "skipping binary file", [text_field("mime_type", kind), text_field("path", origin.file)])
+            s.place = .Some((base + ahead, reads.held))
             return at > 0
         }
         let (stop, dry) = safe_end(text[0..reads.len], at, ahead)
-        if dry && !end.fault.is_empty() {
+        if dry && end.fault.is_empty() { fault = end.again.clone() }
+        if dry && !fault.is_empty() {
             s.logs.say(.Error, "", stream_fields(origin, "could not read file: could not read until safe boundary: $fault"))
             return true
         }
@@ -337,30 +339,54 @@ priv struct Reads {
     next: u64
     base: u64
     len: u64
+    hold: Hold
+    after: u64
+    /// Whether a filter fails when it can't get all that was asked for.
+    strict: bool
+    held: u64
 }
 
 priv fn Reads.stop(mut r: Reads, at: u64, most: u64) -> u64 {
     let end = std.num.min(at + most, r.len)
+    if r.hold == .Buffer {
+        if r.held <= r.base + at {
+            if end - at >= READ_AHEAD { return end }
+            r.held = r.base + std.num.min(at + READ_AHEAD, r.len + r.after)
+        }
+        return std.num.min(end, r.held - r.base)
+    }
+    if r.hold != .None {
+        if r.strict && at + most > r.len { return r.len + 1 }
+        let least: u64 = if r.hold == .Bytes { 5 } else { 4 }
+        let last = std.num.min(std.num.max(end, at + least), r.len + r.after)
+        if last - at < least { return end }
+        return std.num.min(end, if r.hold == .Bytes { last - 4 } else { (r.base + last) / 4 * 4 - r.base })
+    }
     while r.next < r.cuts.len() && r.cuts[r.next] <= r.base + at { r.next += 1 }
     if r.next < r.cuts.len() { std.num.min(end, r.cuts[r.next] - r.base) } else { end }
 }
 
-/// Where the last of the small reads after the one from `at` to `ahead` ends that doesn't go past `most`.
-fn last_read(cuts: [u64], base: u64, len: u64, at: u64, ahead: u64, most: u64) -> u64 {
-    if ahead > most { return at }
-    let reads = Reads { cuts, next: 0, base, len }
-    let from = ahead
-    while from < len {
-        let to = reads.stop(from, READ_AHEAD)
-        if to > most { break }
-        from = to
+/// Where the last of the small reads after `from` ends that doesn't go past what can be read.
+fn last_read(cuts: [u64], base: u64, len: u64, end: End, from: u64) -> u64 {
+    let reads = Reads { cuts, next: 0, base, len, hold: end.hold, after: end.after, strict: true, held: end.held }
+    let at = from
+    while at < len {
+        let to = reads.stop(at, READ_AHEAD)
+        if to > end.most { break }
+        at = to
     }
-    from
+    at
+}
+
+/// How much a first read of this size gives.
+fn first_read(cuts: [u64], base: u64, len: u64, end: End, most: u64) -> u64 {
+    let reads = Reads { cuts, next: 0, base, len, hold: end.hold, after: end.after, strict: false, held: end.held }
+    reads.stop(0, most)
 }
 
 /// Where reads of at most this size end.
 fn read_ends(len: u64, cuts: [u64], base: u64, most: u64) -> Vec<u64> {
-    let reads = Reads { cuts, next: 0, base, len }
+    let reads = Reads { cuts, next: 0, base, len, hold: .None, after: 0, strict: false, held: 0 }
     let out: Vec<u64> = []
     let at: u64 = 0
     while at < len {

@@ -309,8 +309,9 @@ priv fn Tar.entry(mut t: Tar, move h: TarHeader) -> TarEntry fails { TarStop } {
     }
     let to = std.num.min(t.at + t.left, t.text.len())
     let end = End {}
-    if to - t.at < t.left { end = End { fault: cut_short(t.end.fault), late: t.end.late, again: t.end.again.clone() } } else if to == t.text.len() && t.end.late { end = t.end.clone() }
+    if to - t.at < t.left { end = End { fault: cut_short(t.end.fault), late: t.end.late, again: if t.end.fault.is_empty() { "" } else { t.end.again.clone() } } } else if to == t.text.len() && t.end.late { end = t.end.clone() }
     if end.fault.is_empty() { end.late = true }
+    end.gulp = t.end.gulp
     if t.end.sure < std.u64.MAX { end.sure = std.num.max(t.end.sure, t.at) - t.at }
     TarEntry { name: h.name, folder, from: t.at, to, end, filled: .None }
 }

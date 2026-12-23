@@ -9,7 +9,7 @@ priv fn missing(left: u64, fault: str) -> str { if left == 0 { fault.clone() } e
 fn unlz4(input: [u8], fault: str) -> Stream {
     let s = Stream {}
     let wrong = lz4_frame(input, fault, mut s.text)
-    s.end = End { again: "$wrong[readState]", fault: wrong, late: true }
+    s.end = End { again: if wrong.is_empty() { "" } else { "$wrong[readState]" }, fault: wrong, late: true }
     s
 }
 

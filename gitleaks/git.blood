@@ -1,6 +1,9 @@
 /// Finds secrets in the history of a git repository, on every core.
 namespace gitleaks
 
+/// The original reads what `git` prints through a pipe, which holds no more than this.
+priv const PIPE_SIZE: u64 = 65_536
+
 /// Which changes to look at.
 pub enum GitScope {
     /// Everything that was ever added. `options` are for `git log`, in place of the usual ones.
@@ -403,7 +406,7 @@ priv fn Detector.scan_blob(d: Detector, mut s: Scanner, board: GitBoard, revisio
         } }
     }
     let seen = false
-    let _ = d.unpack(mut s, Packed { outer: [], path: origin.file.clone(), text: blob.view_of(), cuts: [], base: 0, end: End {}, depth: 0 }, origin, mut seen, mut out)
+    let _ = d.unpack(mut s, Packed { outer: [], path: origin.file.clone(), text: blob.view_of(), cuts: [], base: 0, end: End { gulp: PIPE_SIZE }, depth: 0 }, origin, mut seen, mut out)
     if code != 0 { s.logs.say(.Debug, "blobReader.Close() returned an error", [("error", Field.Text { text: "exit status ${code}" })]) }
     seen
 }

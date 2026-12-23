@@ -22,7 +22,19 @@ struct End {
     sure: u64 = std.u64.MAX
     /// A read that goes past this place gets nothing at all.
     most: u64 = std.u64.MAX
+    /// How a filter keeps bytes back, and how many bytes it can still get after the last.
+    hold: Hold = .None
+    /// The most that a read gives.
+    gulp: u64 = std.u64.MAX
+    after: u64 = 0
+    /// How far a buffer is ahead.
+    held: u64 = 0
 }
+
+/// `Bytes` for a filter that keeps the last four bytes until there are more, `Words` for one that
+/// only gives whole groups of four, `Buffer` for a buffer that is only used for small reads.
+@derive(Copy, Eq)
+enum Hold { None, Bytes, Words, Buffer }
 
 /// The window of deflate. A full one is handed out.
 priv const WINDOW: u64 = 32_768
