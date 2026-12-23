@@ -73,7 +73,7 @@ fn function_types(name: str) -> str {
         "merge" | "mergeOverwrite" | "mustMerge" | "mustMergeOverwrite" => "dict ...dict",
         "values" | "urlJoin" => "dict",
         "chunk" | "mustChunk" => "int any",
-        "derivePassword" => "int64 string string string string",
+        "derivePassword" => "uint32 string string string string",
         "buildCustomCert" => "string string",
         "genCA" => "string int",
         "genCAWithKey" => "string int string",
@@ -546,6 +546,32 @@ fn call_function(mut h: GoHeap, name: str, given: Vec<GoValue>) -> GoValue needs
             let hex = std.enc.hex_str(b)
             text_value("${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}")
         },
+        "derivePassword" => GoValue.Str(derive_password(as_int(a[0]).to_u32(), text_at(a, 1), text_at(a, 2), text_at(a, 3), text_at(a, 4))),
+        "encryptAES" => {
+            let text = text_at(a, 1)
+            if text.is_empty() { return text_value("") }
+            let fill = 16 - text.len() % 16
+            for _ in 0..fill { text.push(fill.to_u8()) }
+            let out = random_bytes(16)?
+            let first = first_block(out)
+            encrypt_blocks(aes_key(text_at(a, 0)), first, text, mut out)
+            text_value(std.enc.base64_str(out, .Standard))
+        },
+        "decryptAES" => {
+            let written = text_at(a, 1)
+            if written.is_empty() { return text_value("") }
+            let all = match go_base64(written) { .Ok(bytes) => bytes, .Err(what) => fail wrong(what) }
+            if written.len() / 4 * 3 < 16 { fail wrong("runtime error: slice bounds out of range [:16] with capacity ${written.len() / 4 * 3}") }
+            if all.len() < 16 { fail wrong("runtime error: slice bounds out of range [16:${all.len()}]") }
+            if all.len() % 16 != 0 { fail wrong("crypto/cipher: input not full blocks") }
+            let out: Vec<u8> = []
+            decrypt_blocks(aes_key(text_at(a, 0)), first_block(all), all[16..all.len()], mut out)
+            if out.is_empty() { fail wrong("runtime error: index out of range [-1]") }
+            let fill = out[out.len() - 1].to_u64()
+            if fill > out.len() { fail wrong("runtime error: slice bounds out of range [:-${fill - out.len()}]") }
+            out.truncate(out.len() - fill)
+            GoValue.Str(out)
+        },
         "shuffle" => {
             let list = runes(text_at(a, 0))
             for i in 1..list.len() {
@@ -737,6 +763,18 @@ fn GoHeap.put(mut h: GoHeap, id: u64, key: [u8], move v: GoValue) {
 priv fn list_items(h: GoHeap, v: GoValue) -> Vec<GoValue> { if v is .List { id, from, to, .. } { h.items(id, from, to) } else { [] } }
 
 /// The functions that take a list. The ones that start with `must` do the same.
+priv fn aes_key(password: [u8]) -> [u8; 32] {
+    let key: [u8; 32] = [0; 32]
+    for i in 0u64..32u64 { if i < password.len() { key[i] = password[i] } }
+    key
+}
+
+priv fn first_block(bytes: [u8]) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    for i in 0u64..16u64 { out[i] = bytes[i] }
+    out
+}
+
 priv fn list_function(mut h: GoHeap, name: str, a: Vec<GoValue>) -> GoValue fails { BadTemplate } {
     let short = if name.starts_with("must") { "${std.text.lower(name[4..5])}${name[5..]}" } else { name.clone() }
     if short == "push" { short = "append" }

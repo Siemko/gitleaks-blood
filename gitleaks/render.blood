@@ -529,6 +529,7 @@ priv fn Render.arg(mut r: Render, t: Template, dot: GoValue, kind: str, term: Tp
             if kind == "any" || kind == "value" { return r.constant(t, number)? }
             if kind == "int" && number.int is .Some(n) { return GoValue.Int(n) }
             if kind == "int64" && number.int is .Some(n) { return GoValue.Int64(n) }
+            if kind == "uint32" && number.int is .Some(n) && n >= 0 { return GoValue.Int64(n & 0xffff_ffff) }
             if kind == "duration" && number.int is .Some(n) { return GoValue.Span(n) }
             if kind == "float64" && number.float is .Some(f) { return GoValue.F64(f) }
             GoValue.None
@@ -541,6 +542,7 @@ priv fn Render.arg(mut r: Render, t: Template, dot: GoValue, kind: str, term: Tp
                 "bool" => "expected bool; found $shown",
                 "string" => "expected string; found $shown",
                 "int" | "int64" | "duration" => "expected integer; found $shown",
+                "uint32" => "expected unsigned integer; found $shown",
                 "float64" => "expected float; found $shown",
                 _ => "can't handle $shown for arg of type ${shown_type(kind)}",
             })
