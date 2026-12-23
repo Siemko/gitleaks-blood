@@ -465,15 +465,29 @@ fn SevenZip.load(mut z: SevenZip, text: [u8], group: u64, mut flow: Flow) {
 }
 
 /// Go on after `past` mistakes. Only LZMA and bzip2 can do that; the others say the same again.
-fn SevenZip.retry(mut z: SevenZip, text: [u8], group: u64, past: u64) {
+fn SevenZip.retry(mut z: SevenZip, text: [u8], group: u64, past: u64, mut flow: Flow) {
     if past == z.past { return }
     z.past = past
     for c in z.groups[group].coders {
         if c.id != b"\x03\x01\x01" && c.id != b"\x04\x02\x02" { continue }
         z.unpack(text, group)
+        flow.gaps = std.mem.replace(mut z.stream.flow.gaps, [])
+        flow.jumps = std.mem.replace(mut z.stream.flow.jumps, [])
         return
     }
 }
+
+/// Unpack all of a group that is nothing but LZMA, with the places of its mistakes.
+fn SevenZip.unpack_shaky(z: SevenZip, text: [u8], group: u64) -> Option<Stream> {
+    let g = z.groups[group]
+    if g.coders.len() != 1 || g.places.len() != 1 || g.coders[0].id != b"\x03\x01\x01" || g.coders[0].properties.len() != 5 { return .None }
+    let p = g.coders[0].properties
+    let (from, to) = g.places[0]
+    try { .Some(unlzma(text[from..to], 0, p[0], std.bytes.load_u32_le(p, 1).to_u64(), g.sizes[0], OUT_OF_BYTES, 0, true, true)?) } catch { Broken { .. } => .None }
+}
+
+/// How a mistake in a group is told about when a file in it is read.
+fn seven_fault(why: str) -> str { if why == OUT_OF_BYTES { why.clone() } else { "sevenzip: read error: lzma: error reading: $why" } }
 
 priv fn SevenZip.unpack(mut z: SevenZip, text: [u8], group: u64) {
     z.broken = ""
@@ -540,11 +554,11 @@ priv fn Group.unpack(g: Group, text: [u8], past: u64) -> Stream fails { Broken }
             }
         }
         input += c.inputs
-        let s = c.unpack(text, own, outs, g.sizes[i], past)?
+        let s = c.unpack(text, own, outs, g.sizes[i], past, g.is_filtered(i))?
         // Nothing is read after the size that was told.
         let size = g.sizes[i]
         if size <= std.num.min(std.num.min(s.text.len(), s.end.sure), s.end.most) {
-            s.end = End { late: s.end.late && s.end.fault.is_empty() && size == s.text.len(), hold: s.end.hold }
+            s.end = End { late: s.end.late && s.end.fault.is_empty() && size == s.text.len(), gaps: std.mem.replace(mut s.end.gaps, []), hold: s.end.hold }
             s.text.truncate(size)
         }
         outs.push(move s)
@@ -557,6 +571,18 @@ priv fn Group.unpack(g: Group, text: [u8], past: u64) -> Stream fails { Broken }
     }
     let .Some(i) = last else { fail Broken { reason: "expecting one unbound output stream" } }
     outs.swap_remove(i) catch { _ => fail Broken { reason: "expecting one unbound output stream" } }
+}
+
+/// Whether the output of this step goes to a filter for machine code.
+priv fn Group.is_filtered(g: Group, i: u64) -> bool {
+    let input: u64 = 0
+    for c in g.coders {
+        for j in input..input + c.inputs {
+            if g.source(j) is .Some(from) && from == i && c.inputs == 1 && c.id.len() == 4 && c.id[0..2] == b"\x03\x03" { return true }
+        }
+        input += c.inputs
+    }
+    false
 }
 
 priv fn need_one(n: u64, name: str) fails { Broken } { if n != 1 { fail Broken { reason: "$name: need exactly one reader" } } }
@@ -574,7 +600,7 @@ priv fn Stream.keep_sure(mut s: Stream) {
     s.end.sure = std.u64.MAX
 }
 
-priv fn Coder.unpack(c: Coder, text: [u8], sources: [Source], outs: [Stream], size: u64, past: u64) -> Stream fails { Broken } {
+priv fn Coder.unpack(c: Coder, text: [u8], sources: [Source], outs: [Stream], size: u64, past: u64, filtered: bool) -> Stream fails { Broken } {
     // The bytes of the number after a one.
     let id: u64 = 1
     for b in c.id[0..std.num.min(c.id.len(), 7)] { id = id << 8 | b.to_u64() }
@@ -595,7 +621,9 @@ priv fn Coder.unpack(c: Coder, text: [u8], sources: [Source], outs: [Stream], si
         "lzma" => {
             if c.properties.len() != 5 { fail Broken { reason: "lzma: error creating reader: lzma: unexpected EOF" } }
             let ended = if direct { OUT_OF_BYTES } else { cut_short(fault) }
-            let s = unlzma(input, 0, c.properties[0], std.bytes.load_u32_le(c.properties, 1).to_u64(), size, ended, past) catch { Broken { reason } => fail Broken { reason: "lzma: error creating reader: $reason" } }
+            let reach = std.bytes.load_u32_le(c.properties, 1).to_u64()
+            let s = unlzma(input, 0, c.properties[0], reach, size, ended, past, false) catch { Broken { reason } => fail Broken { reason: "lzma: error creating reader: $reason" } }
+            if filtered && s.end.fault == OUT_OF_BYTES { s = unlzma(input, 0, c.properties[0], reach, size, ended, past, true)? }
             if s.end.fault != OUT_OF_BYTES { s.blame(name) }
             s.keep_sure()
             return s
@@ -661,6 +689,7 @@ priv fn Coder.unpack(c: Coder, text: [u8], sources: [Source], outs: [Stream], si
             let f: Filter = match id { 0x1_0303_0103 => .X86, 0x1_0303_0205 => .PowerPc, 0x1_0303_0501 => .Arm, _ => .Sparc }
             s.cuts = []
             s.flow = Flow {}
+            s.flow.gaps = std.mem.replace(mut s.end.gaps, [])
             if f == .X86 {
                 let len = s.text.len()
                 let _ = unfilter_x86(mut s.text, 0, len, 0, mut s.flow.jumps)

@@ -19,14 +19,14 @@ struct Flow {
     sure: u64 = std.u64.MAX
     /// A read that goes past this place gets nothing at all.
     most: u64 = std.u64.MAX
-    /// Where a read gets nothing but a mistake, which of these is next, and the mistake the last read ran into.
+    /// Where a read gets nothing but a mistake, or for a filter where it is cut short, which of these is next, and the mistake the last read ran into.
     gaps: Vec<(u64, str)> = []
     gap: u64 = 0
     why: str = ""
     /// The places after jumps. For BCJ2 it is twice that, plus one if its target was unpacked with it.
     jumps: Vec<u64> = []
     next: u64 = 0
-    /// How far `Bytes` is with what it has.
+    /// How far `Bytes` or `Words` is with what it has.
     done: u64 = 0
     /// The `bytes.Buffer` of BCJ2: where the unread part starts and ends, and how much fits.
     from: u64 = 0
@@ -72,10 +72,22 @@ fn Flow.read(mut f: Flow, most: u64, faulty: bool) -> Option<u64> {
         .Bytes | .Words => {
             let least: u64 = if f.hold == .Bytes { 5 } else { 4 }
             let want = std.num.max(most, least)
-            if want > left && faulty { return .None }
-            f.ahead = std.num.max(f.ahead, f.at + std.num.min(want, left))
-            let done = if f.ahead - f.at < least { f.ahead } else if f.hold == .Bytes { f.converted() } else { f.ahead / 4 * 4 }
-            f.at = std.num.min(f.at + most, done)
+            let gap: Option<u64> = if f.at + want > f.ahead { f.gap_before(f.at + want) } else { .None }
+            if gap is .Some(at) {
+                f.gap += 1
+                f.ahead = std.num.max(f.ahead, at)
+            } else {
+                if want > left && faulty {
+                    // It keeps what it got.
+                    f.ahead = std.num.max(f.ahead, f.len)
+                    return .None
+                }
+                f.ahead = std.num.max(f.ahead, f.at + std.num.min(want, left))
+            }
+            let done = if f.ahead - f.at < least { f.ahead } else if f.hold == .Bytes { f.converted() } else { f.done + (f.ahead - f.done) / 4 * 4 }
+            // Words are counted from where the last read that was cut short gave all it had.
+            if f.hold == .Words { f.done = done }
+            f.at = std.num.min(f.at + most, std.num.max(done, f.at))
         },
         .Jumps => {
             f.unpack_to_jump()
@@ -132,9 +144,9 @@ priv fn Flow.converted(mut f: Flow) -> u64 {
 /// Read up to a place, with reads of at most this size.
 fn Flow.go_to(mut f: Flow, place: u64, most: u64) {
     while f.at < place {
-        let before = f.at
+        let (before, gap) = (f.at, f.gap)
         let _ = f.read(std.num.min(most, place - before), false)
-        if f.at == before { f.at = place }
+        if f.at == before && f.gap == gap { f.at = place }
     }
 }
 

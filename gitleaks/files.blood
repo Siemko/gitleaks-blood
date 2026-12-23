@@ -4,7 +4,7 @@ namespace gitleaks
 /// How much of a file is looked at in one go, how far that may grow to end at an empty line, and
 /// how much is read ahead for it. The findings depend on all three.
 const CHUNK: u64 = 100_000
-priv const MAX_PEEK: u64 = 25_000
+const MAX_PEEK: u64 = 25_000
 const READ_AHEAD: u64 = 4096
 
 /// Files longer than this are cut into parts for several workers.
@@ -491,6 +491,8 @@ fn Detector.scan_stream(d: Detector, mut s: Scanner, text: [u8], cuts: [u64], ba
                 if !end.fault.is_empty() { s.logs.say(.Error, "", stream_fields(origin, "could not read file: $fault")) }
                 return at > 0 || !end.fault.is_empty()
             }
+            // A read that gives nothing counts as the end.
+            if ahead == at { return at > 0 }
             late = ahead == reads.len && at + chunk > text.len() && end.late && !end.fault.is_empty()
             if late && !end.again.is_empty() { fault = end.again.clone() }
         }
@@ -580,7 +582,7 @@ fn read_ends(flow: Flow, cuts: [u64], base: u64, len: u64, hold: Hold, most: u64
     out
 }
 
-priv fn stream_fields(origin: Origin, problem: str) -> Vec<(str, Field)> {
+fn stream_fields(origin: Origin, problem: str) -> Vec<(str, Field)> {
     let out = [text_field("path", origin.file)]
     if origin.commit is .Some(c) && !c.sha.is_empty() { out.push(text_field("commit", c.sha[0..std.num.min(c.sha.len(), 7)])) }
     out.push(("error", Field.Text { text: problem.clone() }))

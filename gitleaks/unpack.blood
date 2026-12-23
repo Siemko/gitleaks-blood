@@ -123,7 +123,7 @@ priv fn Detector.unpack_bundle(
                     z.load(text, group, mut s.flow)
                     place = try { z.find(i, mut s.flow)? } catch {
                         Broken { reason } => {
-                            z.retry(text, group, 0)
+                            z.retry(text, group, 0, mut s.flow)
                             s.logs.say(.Error, "could not open archive inner file", [text_field("path", full), ("error", Field.Text { text: reason })])
                             continue
                         },
@@ -134,13 +134,21 @@ priv fn Detector.unpack_bundle(
                 if d.is_skipped(mut s, p, full, name) { continue }
                 // An archive that is too deep isn't read at all.
                 let faulty = !end.fault.is_empty() && !d.is_too_deep(p, name)
+                if faulty && packing_of(name) is .None && z.unpack_shaky(text, z.entries[i].group) is .Some(whole) {
+                    let e = z.entries[i]
+                    let r = Shaky { text: whole.text, at: e.at, end: e.at + e.size, gaps: whole.end.gaps, gap: z.past, from: e.at, to: e.at }
+                    if d.scan_shaky(mut s, mut r, origin.renamed(Packed { outer: outer.clone(), path: name, text: [], cuts: [], base: 0, end: End {}, depth: 0 }.full_path()), mut out) { seen = true }
+                    let (group, past) = (e.group, r.gap)
+                    z.retry(text, group, past, mut s.flow)
+                    continue
+                }
                 let inner = if z.entries[i].empty { Packed { outer: outer.clone(), path: name, text: [], cuts: [], base: 0, end, depth: p.depth + 1 } } else {
                     Packed { outer: outer.clone(), path: name, text: z.stream.text[from..to], cuts: z.stream.cuts, base: from, end, depth: p.depth + 1 }
                 }
                 if !d.unpack(mut s, inner, origin, mut seen, mut out) { return false }
                 if faulty {
                     let (group, past) = (z.entries[i].group, z.past + 1)
-                    z.retry(text, group, past)
+                    z.retry(text, group, past, mut s.flow)
                 }
             }
         },
