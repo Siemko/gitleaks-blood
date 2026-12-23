@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.19
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood test
+      - run: blood build --release gitleaks_cli.main -o build/gitleaks
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: 1.24.11
+          cache: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build the original
+        run: |
+          git clone -q --depth 1 --branch v8.30.1 https://github.com/gitleaks/gitleaks upstream
+          cd upstream
+          go build -ldflags "-X=github.com/zricethezav/gitleaks/v8/version.Version=8.30.1" -o ../build/original .
+
+      - name: Compare with the original
+        run: compare/run.py --ref build/original --count 500 flags complete broken template text config toml mixed files stdin git archives random
+
+      - name: Compare the regular expressions
+        run: |
+          go run compare/regexp/gen.go 100000 > build/cases.tsv
+          blood build compare/regexp -o build/regexp
+          build/regexp build/cases.tsv
+
+      - name: Compare the schema parser
+        run: |
+          git clone -q https://github.com/dmno-dev/varlock build/varlock
+          git -C build/varlock checkout -q 19073f6
+          cd build/varlock/packages/env-spec-parser
+          bun install --ignore-scripts
+          bun run build:grammar
+          cd "$GITHUB_WORKSPACE"
+          blood build compare/envspec -o build/envspec
+          bun compare/envspec/compare.ts "$PWD/build/varlock/packages/env-spec-parser" "$PWD/build/envspec" 20000
