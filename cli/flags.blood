@@ -112,7 +112,7 @@ pub struct Matches {
 }
 
 pub fn Matches.bytes(m: Matches, name: str) -> Vec<u8> { m.values.lookup(name) ?? [] }
-pub fn Matches.text(m: Matches, name: str) -> str { std.text.from_utf8_lossy(m.bytes(name)) }
+pub fn Matches.text(m: Matches, name: str) -> str { goregexp.lossy(m.bytes(name)) }
 pub fn Matches.has(m: Matches, name: str) -> bool { m.text(name) == "true" }
 pub fn Matches.int(m: Matches, name: str) -> i64 { gitleaks.parse_int(m.text(name)).value }
 
@@ -121,7 +121,7 @@ priv fn takes_next(flags: Vec<Flag>, arg: [u8]) -> bool {
     if arg.len() < 2 || arg[0] != '-' || std.bytes.find_byte(arg, 0, arg.len(), '=') < arg.len() { return false }
     let long = arg[1] == '-'
     if !long && arg.len() != 2 { return false }
-    let name = std.text.from_utf8_lossy(arg[if long { 2 } else { 1 }..arg.len()])
+    let name = goregexp.lossy(arg[if long { 2 } else { 1 }..arg.len()])
     for f in flags {
         if name == (if long { f.name } else { f.short }) { return f.kind != .Bool && f.bare.is_empty() }
     }
@@ -159,7 +159,7 @@ priv fn find_command(mut args: Vec<Vec<u8>>, completing: bool) -> str fails { Mi
             continue
         }
         if command == "gitleaks" {
-            fail Misuse { command, message: "unknown command ${gitleaks.quoted(args[at])} for \"gitleaks\"${suggest(std.text.from_utf8_lossy(args[at]))}" }
+            fail Misuse { command, message: "unknown command ${gitleaks.quoted(args[at])} for \"gitleaks\"${suggest(goregexp.lossy(args[at]))}" }
         }
         break
     }
@@ -208,22 +208,22 @@ priv fn parse(command: str, args: Vec<Vec<u8>>) -> Matches fails { Misuse } {
                 }
                 break
             }
-            if arg[2] == '-' || arg[2] == '=' { fail m.misuse("bad flag syntax: ${std.text.from_utf8_lossy(arg)}") }
+            if arg[2] == '-' || arg[2] == '=' { fail m.misuse("bad flag syntax: ${goregexp.lossy(arg)}") }
             let split = std.bytes.find_byte(arg, 0, arg.len(), '=')
-            let name = std.text.from_utf8_lossy(arg[2..split])
+            let name = goregexp.lossy(arg[2..split])
             let at = m.flags.find_index({ f => f.name == name }) ?? fail m.misuse("unknown flag: --$name")
             if split < arg.len() { m.set(at, arg[split + 1..arg.len()])? } else if !bare(m.flags[at]).is_empty() {
                 m.set(at, std.bytes.of_str(bare(m.flags[at])))?
             } else if i < args.len() {
                 m.set(at, args[i])?
                 i += 1
-            } else { fail m.misuse("flag needs an argument: ${std.text.from_utf8_lossy(arg)}") }
+            } else { fail m.misuse("flag needs an argument: ${goregexp.lossy(arg)}") }
             continue
         }
         let from: u64 = 1
         while from < arg.len() {
             let rest: [u8] = arg[from..arg.len()]
-            let shown = std.text.from_utf8_lossy(rest)
+            let shown = goregexp.lossy(rest)
             let at = m.flags.find_index({ f => f.short.len() == 1 && std.bytes.of_str(f.short)[0] == rest[0] })
                 ?? fail m.misuse("unknown shorthand flag: ${quoted_byte(rest[0])} in -$shown")
             if rest.len() > 2 && rest[1] == '=' {
@@ -266,7 +266,7 @@ priv fn quoted_byte(b: u8) -> str {
 
 pub fn Matches.set(mut m: Matches, at: u64, value: [u8]) fails { Misuse } {
     let name = m.flags[at].name.clone()
-    let text = std.text.from_utf8_lossy(value)
+    let text = goregexp.lossy(value)
     let problem: str = match m.flags[at].kind {
         .Text => "",
         .Bool => match text {
@@ -334,7 +334,7 @@ priv fn split_list(text: [u8]) -> Vec<str> fails { BadList } {
                 at += 1
             }
         }
-        out.push(std.text.from_utf8_lossy(field))
+        out.push(goregexp.lossy(field))
         if at >= end { break }
         at += 1
     }

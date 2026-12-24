@@ -159,14 +159,14 @@ priv fn palette() -> Palette needs { std.sys.Env, std.sys.Stdio } {
 /// The variable `TZ`, which can also be empty.
 fn zone_text() -> Option<str> needs { std.sys.Env } {
     match std.os.env_bytes("TZ") {
-        .Some(value) => .Some(std.text.from_utf8_lossy(value.view_of())),
+        .Some(value) => .Some(goregexp.lossy(value.view_of())),
         .None => .None,
     }
 }
 
 fn env_text(name: str) -> str needs { std.sys.Env } {
     match std.os.env_bytes(name) {
-        .Some(value) => std.text.from_utf8_lossy(value.view_of()),
+        .Some(value) => goregexp.lossy(value.view_of()),
         .None => "",
     }
 }
@@ -204,7 +204,7 @@ priv fn push_styled(mut out: std.bytes.Bytes, text: [u8], code: str) {
     let at: u64 = 0
     while at <= text.len() {
         let end = std.bytes.find_byte(text, at, text.len(), '\n')
-        most = std.num.max(most, std.text.str_width(std.text.from_utf8_lossy(text[at..end])))
+        most = std.num.max(most, std.text.str_width(goregexp.lossy(text[at..end])))
         lines += 1
         at = end + 1
     }
@@ -216,7 +216,7 @@ priv fn push_styled(mut out: std.bytes.Bytes, text: [u8], code: str) {
         if !code.is_empty() { out.push_str("\u{1b}[${code}m") }
         out.push_bytes(line)
         if !code.is_empty() { out.push_str("\u{1b}[0m") }
-        if lines > 1 { for _ in std.text.str_width(std.text.from_utf8_lossy(line))..most { out.push_byte(' ') } }
+        if lines > 1 { for _ in std.text.str_width(goregexp.lossy(line))..most { out.push_byte(' ') } }
         at = end + 1
     }
 }

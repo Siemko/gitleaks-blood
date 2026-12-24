@@ -70,7 +70,7 @@ priv fn Render.bad(r: Render, t: Template, what: str) -> BadTemplate {
     }
     let shown: Vec<u8> = []
     for part in t.parts { for s in part.steps { if shown.is_empty() { s.find(mut shown, r.place, r.at, t.text) } } }
-    BadTemplate { message: "template: custom:$line:${r.at - from}: executing ${quoted(r.name)} at <${std.text.from_utf8_lossy(shown)}>: $what" }
+    BadTemplate { message: "template: custom:$line:${r.at - from}: executing ${quoted(r.name)} at <${goregexp.lossy(shown)}>: $what" }
 }
 
 /// Write the part at `at` to `out`.
@@ -161,7 +161,7 @@ fn go_true(h: GoHeap, v: GoValue) -> bool {
         .Byte(b) => b != 0,
         .Uint64(n) => n != 0,
         .Span(n) | .Month(n) | .WeekDay(n) => n != 0,
-        .Time(_) | .Version(_) => true,
+        .Time(_) | .Version(_) | .Certificate(_) => true,
         .F32(f) => f != 0.0,
         .F64(f) => f != 0.0,
         .Complex { re, im } => re != 0.0 || im != 0.0,
@@ -181,7 +181,7 @@ priv fn Render.range(mut r: Render, t: Template, dot: GoValue, b: TplBranch) -> 
     match over {
         .None => {},
         .Int(n) | .Int64(n) | .Span(n) | .Month(n) | .WeekDay(n) => {
-            if b.pipe.vars.len() > 1 { fail r.bad(t, "can't use ${std.text.from_utf8_lossy(go_show(r.heap, over))} to iterate over more than one variable") }
+            if b.pipe.vars.len() > 1 { fail r.bad(t, "can't use ${goregexp.lossy(go_show(r.heap, over))} to iterate over more than one variable") }
             if n > 0 { count = n.to_u64() }
         },
         .Byte(n) => {
@@ -206,7 +206,7 @@ priv fn Render.range(mut r: Render, t: Template, dot: GoValue, b: TplBranch) -> 
             for (k, v) in sorted { entries.push((GoValue.Str(k.clone()), GoValue.Str(v.clone()))) }
             count = entries.len()
         },
-        _ => fail r.bad(t, "range can't iterate over ${std.text.from_utf8_lossy(go_show(r.heap, over))}"),
+        _ => fail r.bad(t, "range can't iterate over ${goregexp.lossy(go_show(r.heap, over))}"),
     }
     if count == 0 {
         if b.otherwise is .Some(other) {
@@ -291,7 +291,7 @@ priv fn Render.pipe(mut r: Render, t: Template, dot: GoValue, p: TplPipe) -> GoV
 }
 
 priv fn Render.not_a_function(r: Render, t: Template, args: Vec<TplTerm>, last: Option<GoValue>) needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { BadTemplate } {
-    if args.len() > 1 || last.is_some() { fail r.bad(t, "can't give argument to non-function ${std.text.from_utf8_lossy(args[0].written(t.text))}") }
+    if args.len() > 1 || last.is_some() { fail r.bad(t, "can't give argument to non-function ${goregexp.lossy(args[0].written(t.text))}") }
 }
 
 priv fn Render.command(mut r: Render, t: Template, dot: GoValue, c: TplCommand, last: Option<GoValue>) -> GoValue needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { BadTemplate } {
@@ -390,6 +390,11 @@ priv fn Render.fields(mut r: Render, t: Template, dot: GoValue, base: GoValue, n
                 for (k, x) in words { if k == std.bytes.of_str(name) { found = GoValue.Str(x.clone()) } }
                 found
             },
+            .Certificate(c) => {
+                if name != "Cert" && name != "Key" { fail r.bad(t, "can't evaluate field $name in type $outer") }
+                if given > 0 { fail r.bad(t, "$name has arguments but cannot be invoked as function") }
+                GoValue.Str(if name == "Cert" { c.cert.clone() } else { c.key.clone() })
+            },
             .NoFragment => {
                 let known = match name { "Raw" | "Bytes" | "FilePath" | "SymlinkFile" | "WindowsFilePath" | "CommitSHA" | "StartLine" | "CommitInfo" | "InheritedFromFinding" => true, _ => false }
                 fail r.bad(t, if known { "nil pointer evaluating $outer.$name" } else { "can't evaluate field $name in type $outer" })
@@ -437,7 +442,7 @@ priv fn Render.call(mut r: Render, t: Template, dot: GoValue, name: str, place: 
     }
     if name == "call" {
         let callee = values[0].unboxed()
-        let shown = if written > 0 { std.text.from_utf8_lossy(args[1].written(t.text)) } else if callee is .Str(x) { std.text.from_utf8_lossy(x) } else { "<${callee.type_name()} Value>" }
+        let shown = if written > 0 { goregexp.lossy(args[1].written(t.text)) } else if callee is .Str(x) { goregexp.lossy(x) } else { "<${callee.type_name()} Value>" }
         r.point(place, place_at)
         fail r.bad(t, if callee is .None { "error calling call: call of nil" } else { "error calling call: non-function $shown of type ${callee.type_name()}" })
     }
@@ -473,7 +478,7 @@ priv fn Render.method(mut r: Render, t: Template, dot: GoValue, of: GoValue, nam
 
 /// How messages name the type of a parameter.
 priv fn shown_type(kind: str) -> str {
-    match kind { "any" => "interface {}", "value" => "reflect.Value", "dict" => "map[string]interface {}", "time" => "time.Time", "duration" => "time.Duration", "version" => "*semver.Version", _ => kind.clone() }
+    match kind { "any" => "interface {}", "value" => "reflect.Value", "dict" => "map[string]interface {}", "time" => "time.Time", "duration" => "time.Duration", "version" => "*semver.Version", "list" => "[]interface {}", "certificate" => "sprig.certificate", _ => kind.clone() }
 }
 
 /// Whether `v` can be given to a parameter, unpacked if needed.
@@ -481,6 +486,7 @@ priv fn Render.check(r: Render, t: Template, v: GoValue, kind: str) -> GoValue n
     if v is .None {
         if kind == "any" || kind == "value" { return GoValue.None }
         if kind == "dict" { return GoValue.Dict(NO_ID) }
+        if kind == "list" { return GoValue.List { kind: .Any, id: NO_ID, from: 0, to: 0 } }
         fail r.bad(t, "invalid value; expected ${shown_type(kind)}")
     }
     if kind == "any" || kind == "value" { return v.clone() }
@@ -495,6 +501,8 @@ priv fn Render.check(r: Render, t: Template, v: GoValue, kind: str) -> GoValue n
         .Time(_) => kind == "time",
         .Span(_) => kind == "duration",
         .Version(version) => kind == "version" && version.pointed,
+        .List { kind: of, .. } => kind == "list" && of == .Any,
+        .Certificate(_) => kind == "certificate",
         _ => false,
     }
     if !fits { fail r.bad(t, "wrong type for value; expected ${shown_type(kind)}; got ${inner.type_name()}") }
@@ -509,6 +517,7 @@ priv fn Render.arg(mut r: Render, t: Template, dot: GoValue, kind: str, term: Tp
         .Dot { .. } => dot.clone(),
         .Nil { .. } => {
             if kind == "dict" { return GoValue.Dict(NO_ID) }
+            if kind == "list" { return GoValue.List { kind: .Any, id: NO_ID, from: 0, to: 0 } }
             if kind != "any" && kind != "value" { fail r.bad(t, "cannot assign nil to ${shown_type(kind)}") }
             return GoValue.None
         },
@@ -537,7 +546,7 @@ priv fn Render.arg(mut r: Render, t: Template, dot: GoValue, kind: str, term: Tp
     }
     match term {
         .Bool { .. } | .Text { .. } | .Number { .. } => {
-            let shown = std.text.from_utf8_lossy(term.written(t.text))
+            let shown = goregexp.lossy(term.written(t.text))
             fail r.bad(t, match kind {
                 "bool" => "expected bool; found $shown",
                 "string" => "expected string; found $shown",

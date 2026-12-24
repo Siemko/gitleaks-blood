@@ -36,5 +36,5 @@ pub fn Logs.append(mut l: Logs, move more: Logs) {
     for log in move list { l.list.push(move log) }
 }
 
-fn text_field(name: str, text: [u8]) -> (str, Field) { (name.clone(), Field.Text { text: std.text.from_utf8_lossy(text) }) }
+fn text_field(name: str, text: [u8]) -> (str, Field) { (name.clone(), Field.Text { text: goregexp.lossy(text) }) }
 fn plain_field(name: str, text: str) -> (str, Field) { (name.clone(), Field.Plain { text: text.clone() }) }

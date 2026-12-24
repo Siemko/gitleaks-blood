@@ -80,7 +80,7 @@ fn complete(args: Vec<Vec<u8>>, descriptions: bool) -> u8 needs { std.os.Libc, s
     let shown = shown_list(before)
     let offers = try {
         let command = find_command(mut before, true)?
-        offers_for(command, before, std.text.from_utf8_lossy(args[args.len() - 1]))
+        offers_for(command, before, goregexp.lossy(args[args.len() - 1]))
     } catch {
         Misuse { .. } => no_offers(0, "unable to find a command for arguments: $shown"),
     }
@@ -98,7 +98,7 @@ fn complete(args: Vec<Vec<u8>>, descriptions: bool) -> u8 needs { std.os.Libc, s
     0
 }
 
-priv fn shown_list(args: Vec<Vec<u8>>) -> str { "[${std.text.join([std.text.from_utf8_lossy(a) for a in args], " ")}]" }
+priv fn shown_list(args: Vec<Vec<u8>>) -> str { "[${std.text.join([goregexp.lossy(a) for a in args], " ")}]" }
 
 priv fn offers_for(command: str, args: Vec<Vec<u8>>, last: str) -> Offers {
     let flags = command_flags(command)
@@ -117,7 +117,7 @@ priv fn offers_for(command: str, args: Vec<Vec<u8>>, last: str) -> Offers {
         }
     }
     if name.is_empty() && !args.is_empty() && (same_word || !typed.starts_with("-")) {
-        let prior = std.text.from_utf8_lossy(args[args.len() - 1])
+        let prior = goregexp.lossy(args[args.len() - 1])
         let is_flag = (prior.len() >= 3 && prior.starts_with("--")) || (prior.len() >= 2 && prior.byte(0) == '-' && prior.byte(1) != '-')
         if is_flag && !prior.contains("=") {
             name = if prior.starts_with("--") { prior[2..].clone() } else { prior[prior.len() - 1..].clone() }

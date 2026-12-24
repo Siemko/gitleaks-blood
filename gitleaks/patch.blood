@@ -500,7 +500,7 @@ priv fn read_commit(note: [u8]) -> Option<Commit> needs { std.sys.Clock } {
     let sha: [u8] = head[7..head.len()]
     let space = std.bytes.find_byte(sha, 0, sha.len(), ' ')
     if space > 0 { sha = sha[0..space] }
-    let c = Commit { sha: std.text.from_utf8_lossy(sha), author: [], email: [], date: "0001-01-01T00:00:00Z", message: [] }
+    let c = Commit { sha: goregexp.lossy(sha), author: [], email: [], date: "0001-01-01T00:00:00Z", message: [] }
     while at < note.len() {
         let line: [u8] = next_line(note, mut at) ?? return .None
         if trim_space(line).is_empty() { break }

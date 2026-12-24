@@ -3,17 +3,14 @@ namespace gitleaks
 
 priv fn flaw(move message: str) -> BadTemplate { BadTemplate { message } }
 
-priv fn shown_bytes(text: [u8]) -> str { std.text.from_utf8_lossy(text) }
+fn shown_bytes(text: [u8]) -> str { goregexp.lossy(text) }
 
 /// A compiled pattern and what a search needs. `strict` ones give the message of `regexp.MustCompile`.
 priv fn compile_pattern(pattern: [u8], strict: bool) -> goregexp.Regexp fails { BadTemplate } {
-    let problem = "error parsing regexp: invalid UTF-8: `${shown_bytes(pattern)}`"
-    if goregexp.readable(pattern).is_none() {
-        let made: Result<goregexp.Regexp, goregexp.BadPattern> = try goregexp.Regexp.compile(shown_bytes(pattern))
-        match made {
-            .Ok(r) => { return r },
-            .Err(e) => problem = e.message(),
-        }
+    let made: Result<goregexp.Regexp, goregexp.BadPattern> = try goregexp.Regexp.compile_bytes(pattern)
+    let problem = match made {
+        .Ok(r) => { return r },
+        .Err(e) => e.message(),
     }
     if !strict { fail flaw(problem) }
     let shown = if can_backquote(pattern) { "`${shown_bytes(pattern)}`" } else { quoted(pattern) }
@@ -234,7 +231,7 @@ priv fn url_escape(text: [u8], part: UrlPart) -> Vec<u8> {
     out
 }
 
-priv fn hex_value(b: u8) -> Option<u8> { if b >= '0' && b <= '9' { .Some(b - '0') } else if (b | 32) >= 'a' && (b | 32) <= 'f' { .Some((b | 32) - 'a' + 10) } else { .None } }
+fn hex_value(b: u8) -> Option<u8> { if b >= '0' && b <= '9' { .Some(b - '0') } else if (b | 32) >= 'a' && (b | 32) <= 'f' { .Some((b | 32) - 'a' + 10) } else { .None } }
 
 priv fn url_unescape(text: [u8], part: UrlPart) -> Vec<u8> fails { BadTemplate } {
     let out: Vec<u8> = []
@@ -271,7 +268,7 @@ priv fn last_of(text: [u8], b: u8) -> Option<u64> {
     .None
 }
 
-priv fn first_of(text: [u8], b: u8) -> Option<u64> {
+fn first_of(text: [u8], b: u8) -> Option<u64> {
     let at = std.bytes.find_byte(text, 0, text.len(), b)
     if at == text.len() { .None } else { .Some(at) }
 }
@@ -368,7 +365,7 @@ priv fn read_host(host: [u8]) -> Vec<u8> fails { BadTemplate } {
 }
 
 /// What Go says about the text between brackets when it is no IPv6 address.
-priv fn address_problem(text: [u8]) -> Option<str> {
+fn address_problem(text: [u8]) -> Option<str> {
     let end = first_of(text, '%') ?? text.len()
     let none = text.len()
     for b in text {
@@ -425,7 +422,7 @@ priv fn said_to(text: [u8], what: str, at: u64, end: u64) -> Option<str> {
     .Some("invalid host: ParseAddr(${quoted(text)}): $what$place")
 }
 
-priv fn four_problem(text: [u8], from: u64, end: u64) -> Option<(str, u64)> {
+fn four_problem(text: [u8], from: u64, end: u64) -> Option<(str, u64)> {
     let none = text.len()
     let (value, digits, fields): (u64, u64, u64) = (0, 0, 0)
     for i in from..end {
@@ -532,6 +529,8 @@ struct GoVersion {
     original: str
     /// Whether Go has a pointer to it.
     pointed: bool
+    /// Tells pointers apart.
+    place: u64 = 0
 }
 
 priv const VERSION_PATTERN: str = r"([0-9]+)(\.[0-9]+)?(\.[0-9]+)?(-([0-9A-Za-z\-]+(\.[0-9A-Za-z\-]+)*))?(\+([0-9A-Za-z\-]+(\.[0-9A-Za-z\-]+)*))?"
@@ -1051,9 +1050,66 @@ fn GoHeap.copy_all(mut h: GoHeap, v: GoValue) -> GoValue {
             made
         },
         // The original can't copy the parts of a version.
-        .Version(version) => GoValue.Version(GoVersion { major: 0, minor: 0, patch: 0, pre: "", build: "", original: "", pointed: version.pointed }),
+        .Version(version) => {
+            h.places += 1
+            GoValue.Version(GoVersion { major: 0, minor: 0, patch: 0, pre: "", build: "", original: "", pointed: version.pointed, place: if version.pointed { h.places } else { 0 } })
+        },
         _ => v.clone(),
     }
+}
+
+/// `math.Pow(10, n)`, which isn't always the closest number.
+fn go_power_of_ten(n: i64) -> f64 {
+    if n == 0 { return 1.0 }
+    // The square of `part`, which is at least a half, and the power of two that goes with it.
+    let (made, two): (f64, i64) = (1.0, 0)
+    let (part, power): (f64, i64) = (0.625, 4)
+    let left = n.unsigned_abs()
+    while left != 0 {
+        if power > 4096 {
+            two += power
+            break
+        }
+        if left & 1 == 1 {
+            made *= part
+            two += power
+        }
+        part *= part
+        power *= 2
+        if part < 0.5 {
+            part += part
+            power -= 1
+        }
+        left = left >> 1
+    }
+    if n < 0 {
+        made = 1.0 / made
+        two = 0 - two
+    }
+    go_scale(made, two)
+}
+
+/// `math.Ldexp` for a number between 0.5 and 2.
+priv fn go_scale(f: f64, two: i64) -> f64 {
+    if two > 1100 { return 1.0 / 0.0 }
+    if two < -1200 { return 0.0 }
+    let out = f
+    // All but the last step are exact.
+    let left = two
+    while left > 0 {
+        out *= 2.0
+        left -= 1
+    }
+    while left < -1000 {
+        out /= 2.0
+        left += 1
+    }
+    let small: f64 = 1.0
+    while left < 0 {
+        small /= 2.0
+        left += 1
+    }
+    out * small
 }
 
 /// `n` letters out of `from`.

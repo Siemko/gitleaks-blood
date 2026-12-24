@@ -43,7 +43,7 @@ jobs:
           go build -ldflags "-X=github.com/zricethezav/gitleaks/v8/version.Version=8.30.1" -o ../build/original .
 
       - name: Compare with the original
-        run: compare/run.py --ref build/original --count 500 flags complete broken template text config toml mixed files stdin git archives random
+        run: compare/run.py --ref build/original --count 500 flags complete broken template certificates text config toml mixed files stdin git archives random
 
       - name: Compare the regular expressions
         run: |

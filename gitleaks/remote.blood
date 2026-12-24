@@ -38,7 +38,7 @@ priv fn Platform.name(p: Platform) -> str {
 pub fn find_remote(source: [u8], wanted: Platform, mut logs: Logs) -> Remote needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
     if wanted == .None { return Remote { platform: .None, url: "" } }
     let out = std.bytes.Bytes.new()
-    let run = run_git(["ls-remote", "--quiet", "--get-url"], std.text.from_utf8_lossy(source), 0, mut out)
+    let run = run_git(["ls-remote", "--quiet", "--get-url"], goregexp.lossy(source), 0, mut out)
     let problem = run.problem.clone()
     if problem.is_empty() && run.code != 0 { problem = "command failed (${run.code}): exit status ${run.code}, stderr: ${run.errors.trim()}" }
     let site = Site { url: "", host: "" }
@@ -111,10 +111,10 @@ priv fn parse_url(url: str) -> Site fails { BadUrl } {
         rest = b[colon + 1..b.len()]
     }
     let end = std.num.min(std.bytes.find_byte(rest, 0, rest.len(), '#'), std.bytes.find_byte(rest, 0, rest.len(), '?'))
-    let tail = std.text.from_utf8_lossy(rest[end..rest.len()])
+    let tail = goregexp.lossy(rest[end..rest.len()])
     rest = rest[0..end]
     if rest.is_empty() || rest[0] != '/' {
-        if !scheme.is_empty() { return Site { url: "$scheme:${std.text.from_utf8_lossy(rest)}$tail", host: "" } }
+        if !scheme.is_empty() { return Site { url: "$scheme:${goregexp.lossy(rest)}$tail", host: "" } }
         let slash = std.bytes.find_byte(rest, 0, rest.len(), '/')
         if std.bytes.find_byte(rest, 0, slash, ':') < slash { fail BadUrl { message: "first path segment in URL cannot contain colon" } }
     }
@@ -125,7 +125,7 @@ priv fn parse_url(url: str) -> Site fails { BadUrl } {
         let from: u64 = 2
         for i in 2..slash { if rest[i] == '@' { from = i + 1 } }
         let name: [u8] = rest[from..slash]
-        host = std.text.from_utf8_lossy(name)
+        host = goregexp.lossy(name)
         for i in 0..name.len() {
             if name[i] == '%' { check_escape(name, i, true)? } else if name[i] < 128 && !is_word(name[i]) && !std.bytes.of_str("-_.~!$&'()*+,;=:[]<>\"").contains(name[i]) {
                 fail BadUrl { message: "invalid character ${quoted(name[i..i + 1])} in host name" }

@@ -142,7 +142,7 @@ priv fn zip_entry(text: [u8], mut at: u64) -> ZipStep {
 
 /// Unpack an entry. `path` is where the archive is, for messages.
 fn ZipEntry.open(e: ZipEntry, text: [u8], path: [u8]) -> Stream fails { Broken } {
-    if e.at > text.len() || text.len() - e.at < 30 { fail Broken { reason: if e.at >> 63 != 0 { "readat ${std.text.from_utf8_lossy(path)}: negative offset" } else { "EOF" } } }
+    if e.at > text.len() || text.len() - e.at < 30 { fail Broken { reason: if e.at >> 63 != 0 { "readat ${goregexp.lossy(path)}: negative offset" } else { "EOF" } } }
     if std.bytes.load_u32_le(text, e.at) != 0x0403_4b50 { fail Broken { reason: "zip: not a valid zip file" } }
     let from = std.num.min(e.at + 30 + std.bytes.load_u16_le(text, e.at + 26).to_u64() + std.bytes.load_u16_le(text, e.at + 28).to_u64(), text.len())
     if e.name.len() > 0 && e.name[e.name.len() - 1] == '/' { return Stream { text: [], cuts: [], end: End { fault: if e.size != 0 { "zip: not a valid zip file" } else { "" } } } }

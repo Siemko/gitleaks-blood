@@ -77,6 +77,10 @@ fn function_types(name: str) -> str {
         "buildCustomCert" => "string string",
         "genCA" => "string int",
         "genCAWithKey" => "string int string",
+        "genSelfSignedCert" => "string list list int",
+        "genSelfSignedCertWithKey" => "string list list int string",
+        "genSignedCert" => "string list list int certificate",
+        "genSignedCertWithKey" => "string list list int certificate string",
         "regexFindAll" | "mustRegexFindAll" | "regexSplit" | "mustRegexSplit" => "string string int",
         _ => "...any",
     }
@@ -318,9 +322,7 @@ fn call_function(mut h: GoHeap, name: str, given: Vec<GoValue>) -> GoValue needs
         "floor" => GoValue.F64(go_floor(as_float(a[0]))),
         "round" => {
             let edge: f64 = if a.len() > 2 && a[2] is .F64(f) { f } else { 0.5 }
-            let power: f64 = 1.0
-            let places = int_at(a, 1)
-            for _ in 0..std.num.min(places.unsigned_abs(), 400) { power = if places < 0 { power / 10.0 } else { power * 10.0 } }
+            let power = go_power_of_ten(int_at(a, 1))
             let digit = power * as_float(a[0])
             let whole = if digit < 0.0 { go_ceil(digit) } else { go_floor(digit) }
             GoValue.F64((if digit - whole >= edge { go_ceil(digit) } else { go_floor(digit) }) / power)
@@ -345,7 +347,7 @@ fn call_function(mut h: GoHeap, name: str, given: Vec<GoValue>) -> GoValue needs
         "typeIs" => GoValue.Bool(text_at(a, 0) == std.bytes.of_str(a[1].type_name())),
         "typeIsLike" => {
             let kind = a[1].type_name()
-            let wanted = std.text.from_utf8_lossy(text_at(a, 0))
+            let wanted = goregexp.lossy(text_at(a, 0))
             GoValue.Bool(wanted == kind || "*$wanted" == kind)
         },
         "kindIs" => GoValue.Bool(text_at(a, 0) == std.bytes.of_str(a[1].kind_name())),
@@ -445,7 +447,7 @@ fn call_function(mut h: GoHeap, name: str, given: Vec<GoValue>) -> GoValue needs
             }
             GoValue.None
         },
-        "fail" => fail wrong(std.text.from_utf8_lossy(text_at(a, 0))),
+        "fail" => fail wrong(goregexp.lossy(text_at(a, 0))),
         "now" => GoValue.Time(now(h)),
         "date" => date_text(mut h, text_at(a, 0), a[1], "Local"),
         "date_in_zone" | "dateInZone" => date_text(mut h, text_at(a, 0), a[1], shown_text(a, 2)),
@@ -500,7 +502,12 @@ fn call_function(mut h: GoHeap, name: str, given: Vec<GoValue>) -> GoValue needs
             | "regexQuoteMeta" => regex_function(mut h, name, [text_at(a, i) for i in 0..a.len()], if a.len() > 2 { int_at(a, 2) } else { 0 })?,
         "urlParse" => url_to_dict(mut h, text_at(a, 0))?,
         "urlJoin" => GoValue.Str(dict_to_url(h, dict_at(a, 0))?),
-        "semver" => GoValue.Version(go_version(shown_text(a, 0))?),
+        "semver" => {
+            let version = go_version(shown_text(a, 0))?
+            h.places += 1
+            version.place = h.places
+            GoValue.Version(version)
+        },
         "semverCompare" => GoValue.Bool(version_fits(shown_text(a, 0), shown_text(a, 1))?),
         "fromJson" | "mustFromJson" => {
             let (v, problem) = read_json(mut h, text_at(a, 0))
@@ -548,6 +555,8 @@ fn call_function(mut h: GoHeap, name: str, given: Vec<GoValue>) -> GoValue needs
         },
         "derivePassword" => GoValue.Str(derive_password(as_int(a[0]).to_u32(), text_at(a, 1), text_at(a, 2), text_at(a, 3), text_at(a, 4))),
         "genPrivateKey" => GoValue.Str(make_key_text(text_at(a, 0))?),
+        "buildCustomCert" => GoValue.Certificate(check_certificate(text_at(a, 0), text_at(a, 1))?),
+        "genCA" | "genCAWithKey" | "genSelfSignedCert" | "genSelfSignedCertWithKey" | "genSignedCert" | "genSignedCertWithKey" => certificate_function(h, name, a)?,
         "bcrypt" => text_value(bcrypt_text(text_at(a, 0))?),
         "htpasswd" => {
             let user = text_at(a, 0)
@@ -599,7 +608,35 @@ fn call_function(mut h: GoHeap, name: str, given: Vec<GoValue>) -> GoValue needs
     }
 }
 
-priv fn shown_text(a: Vec<GoValue>, i: u64) -> str { std.text.from_utf8_lossy(text_at(a, i)) }
+/// The certificates of Sprig.
+priv fn certificate_function(h: GoHeap, name: str, a: Vec<GoValue>) -> GoValue needs { std.sys.Clock, std.sys.Random } fails { BadTemplate } {
+    let is_ca = name.starts_with("genCA")
+    let signed = name.starts_with("genSignedCert")
+    let days = int_at(a, if is_ca { 1 } else { 3 })
+    let parent: Option<GoCertificate> = if signed && a[4] is .Certificate(c) { .Some(c.clone()) } else { .None }
+    let key: Option<Vec<u8>> = if name.ends_with("WithKey") { .Some(text_at(a, a.len() - 1)) } else { .None }
+    let from = now(h)
+    from.zone = UTC_ZONE
+    let wish = CertificateWish { name: text_at(a, 0), addresses: [], hosts: [], from: h.civil(from), until: h.civil(from.add(days.wrapping_mul(86_400_000_000_000))), is_ca, flaw: .None }
+    if !is_ca {
+        for one in all_items(h, a[1]) {
+            if wish.flaw.is_some() { break }
+            match one {
+                .Str(text) => if read_address(text) is .Some(address) { wish.addresses.push(address) } else { wish.flaw = .Some("error parsing ip: ${shown_bytes(text)}") },
+                _ => wish.flaw = .Some("error parsing ip: ${shown_bytes(go_show(h, one))} is not a string"),
+            }
+        }
+        for one in all_items(h, a[2]) {
+            if wish.flaw.is_some() { break }
+            if one is .Str(text) { wish.hosts.push(text.clone()) } else { wish.flaw = .Some("error processing alternate dns name: ${shown_bytes(go_show(h, one))} is not a string") }
+        }
+    }
+    GoValue.Certificate(make_certificate(wish, key, parent)?)
+}
+
+priv fn all_items(h: GoHeap, v: GoValue) -> Vec<GoValue> { if v is .List { id, from, to, .. } { [one.unboxed() for one in h.items(id, from, to)] } else { [] } }
+
+priv fn shown_text(a: Vec<GoValue>, i: u64) -> str { goregexp.lossy(text_at(a, i)) }
 
 priv fn now(h: GoHeap) -> GoTime needs { std.sys.Clock } {
     let ns = std.time.wall_ns()
@@ -905,6 +942,8 @@ priv fn deep_equal(h: GoHeap, a: GoValue, b: GoValue) -> bool {
         },
         .Words(_) => go_show(h, a) == go_show(h, b),
         .NoFragment => true,
+        // Two zones with the same content are as good as one.
+        .Time(x) => b is .Time(y) && x.secs == y.secs && x.nanos == y.nanos && x.steady == y.steady && h.same_zone(x.zone, y.zone),
         _ => same_basic(a, b),
     }
 }
@@ -920,6 +959,7 @@ priv fn same_basic(a: GoValue, b: GoValue) -> bool {
         .Month(x) => b is .Month(y) && x == y,
         .WeekDay(x) => b is .WeekDay(y) && x == y,
         .Time(x) => b is .Time(y) && x.secs == y.secs && x.nanos == y.nanos && x.zone == y.zone && x.steady == y.steady,
+        .Certificate(x) => b is .Certificate(y) && x.cert == y.cert && x.key == y.key,
         .Version(x) => b is .Version(y) && x.shown() == y.shown() && x.original == y.original,
         .F32(x) => b is .F32(y) && x == y,
         .F64(x) => b is .F64(y) && x == y,
@@ -1055,7 +1095,7 @@ fn join_bytes(parts: Vec<Vec<u8>>, between: [u8]) -> Vec<u8> {
 }
 
 /// Go's `strings.SplitN`.
-priv fn go_split(text: [u8], between: [u8], most: i64) -> Vec<Vec<u8>> {
+fn go_split(text: [u8], between: [u8], most: i64) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
     if most == 0 { return out }
     let at: u64 = 0
@@ -1185,19 +1225,21 @@ priv fn values_equal(h: GoHeap, a: GoValue, b: GoValue) -> bool fails { BadTempl
     if x != .Other { return same_basic(a, b) }
     let (k, m) = (a.kind_name(), b.kind_name())
     if k != m && !(a is .None) && !(b is .None) {
-        fail wrong("non-comparable types ${shown_reflect(h, a)}: ${a.type_name()}, ${b.type_name()}: ${std.text.from_utf8_lossy(go_show(h, b))}")
+        fail wrong("non-comparable types ${shown_reflect(h, a)}: ${a.type_name()}, ${b.type_name()}: ${goregexp.lossy(go_show(h, b))}")
     }
     let (nil_a, nil_b) = (is_nil_value(a), is_nil_value(b))
     if nil_a || nil_b { return nil_a == nil_b }
-    if !(b is .NoFragment) { fail wrong("non-comparable type ${shown_reflect(h, b)}: ${b.type_name()}") }
-    true
+    if b is .List { .. } || b is .Dict(_) || b is .Words(_) || b is .Finding { .. } { fail wrong("non-comparable type ${shown_reflect(h, b)}: ${b.type_name()}") }
+    if a.type_name() != b.type_name() { return false }
+    if a is .Version(one) && one.pointed { return b is .Version(other) && one.place == other.place }
+    same_basic(a, b)
 }
 
 priv fn is_nil_value(v: GoValue) -> bool {
     match v { .None | .NoFragment => true, .List { id, .. } => id == NO_ID, .Dict(id) => id == NO_ID, _ => false }
 }
 
-priv fn shown_reflect(h: GoHeap, v: GoValue) -> str { std.text.from_utf8_lossy(go_sprintf(h, b"%s", [v.clone()])) }
+priv fn shown_reflect(h: GoHeap, v: GoValue) -> str { goregexp.lossy(go_sprintf(h, b"%s", [v.clone()])) }
 
 priv fn joined_args(h: GoHeap, a: Vec<GoValue>) -> Vec<u8> { if a.len() == 1 && a[0] is .Str(t) { t.clone() } else { go_sprint(h, [if v is .None { text_value("<no value>") } else { v.clone() } for v in a]) } }
 
@@ -1694,9 +1736,10 @@ priv fn GoJson.write(mut j: GoJson, h: GoHeap, v: GoValue) -> Option<str> {
             if !items.is_empty() { j.line() }
             j.out.push(']')
         },
-        .Dict(_) | .Words(_) | .Finding { .. } => {
+        .Dict(_) | .Words(_) | .Finding { .. } | .Certificate(_) => {
             let entries: Vec<(Vec<u8>, GoValue)> = []
             match v {
+                .Certificate(c) => entries = [(b"Cert".to_vec(), GoValue.Str(c.cert.clone())), (b"Key".to_vec(), GoValue.Str(c.key.clone()))],
                 .Dict(id) => {
                     if id == NO_ID {
                         j.out.push_bytes(b"null")

@@ -7,6 +7,8 @@ sides are sorted first.
 """
 import argparse, base64, bz2, csv, functools, gzip, io, json, lzma, multiprocessing, os, random, re, shutil, string, struct, subprocess, sys, tarfile, tempfile, time, urllib.parse, zipfile, zlib
 
+import certificates
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FORMATS = ["json", "csv", "junit", "sarif"]
 
@@ -59,9 +61,10 @@ def run(binary, case, home):
     return {"code": code, "stdout": tidy_output(out), "stderr": tidy_errors(err), "files": left}
 
 def tidy_errors(err):
+    err = certificates.tidy(err)
     err = re.sub(rb"\d+:\d\d[AP]M", b"<time>", err)
-    err = re.sub(rb"\) in [\d.]+(\xc2\xb5|m|n)?s", b") in <took>", err)
-    err = re.sub(rb"completed in [\d.]+(\xc2\xb5|m|n)?s", b"completed in <took>", err)
+    err = re.sub(rb"\) in (\d+h)?(\d+m)?[\d.]+(\xc2\xb5|m|n)?s", b") in <took>", err)
+    err = re.sub(rb"completed in (\d+h)?(\d+m)?[\d.]+(\xc2\xb5|m|n)?s", b"completed in <took>", err)
     # A crash shows where it happened in the Go code.
     err = re.sub(rb"(?s)(panic: [^\n]*\n).*", rb"\1", err)
     # The original picks one of these at random.
@@ -72,6 +75,7 @@ def tidy_errors(err):
     return [lines[0]] + sorted(l for l in lines[1:])
 
 def tidy_output(out):
+    out = certificates.tidy(out)
     if out[:1] in (b"[", b"{", b"<") or out.startswith(b"RuleID,"): return tidy_report(out)
     if b"Finding:" not in out: return out
     return sorted(re.split(rb"(?m)^(?=Finding: )", out))
@@ -275,6 +279,11 @@ def template_cases(rng, args):
     for _ in range(args.count):
         zone = rng.choice([None, None, "Europe/Warsaw", "America/New_York", "UTC", "", ":Asia/Kolkata", "/etc/localtime", "/usr/share/zoneinfo/Australia/Lord_Howe", "Nope"])
         yield Case(["dir", "--no-banner", "-r", "-", "-f", "template", "--report-template", "t.tmpl"], {"a.py": SAMPLE, "t.tmpl": template_text(rng)}, env={} if zone is None else {"TZ": zone})
+
+def certificate_cases(rng, args):
+    seeds = certificates.seeds(args.ref)
+    for _ in range(args.count):
+        yield Case(["dir", "--no-banner", "-r", "-", "-f", "template", "--report-template", "t.tmpl"], {"a.py": SAMPLE, "t.tmpl": certificates.template(rng, seeds)})
 
 def flag_cases(rng, args):
     f = {"a.py": SAMPLE}
@@ -759,7 +768,7 @@ def random_cases(rng, args):
         if rng.random() < .1: argv += [f"--redact={rng.randint(0, 110)}"]
         yield Case(argv, files, setup=setup)
 
-GROUPS = {"flags": flag_cases, "complete": complete_cases, "broken": broken_cases, "template": template_cases, "text": text_cases, "config": config_cases, "toml": toml_cases, "mixed": mixed_cases, "long": long_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "rars": rar_cases, "damaged": damaged_cases, "random": random_cases}
+GROUPS = {"flags": flag_cases, "complete": complete_cases, "broken": broken_cases, "template": template_cases, "certificates": certificate_cases, "text": text_cases, "config": config_cases, "toml": toml_cases, "mixed": mixed_cases, "long": long_cases, "files": file_cases, "stdin": stdin_cases, "git": git_cases, "archives": archive_cases, "packed": packed_cases, "rars": rar_cases, "damaged": damaged_cases, "random": random_cases}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

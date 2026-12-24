@@ -716,7 +716,7 @@ priv fn Keys.walk(mut k: Keys, names: Vec<Vec<u8>>) -> u64 fails { BadToml } {
     for n in 0..names.len() - 1 {
         let i = k.find(parent, names[n])
         if i == 0 { i = k.create(parent, names[n], .Table, false, false) } else if k.entries[i].kind == .Value {
-            fail bad_toml("expected ${std.text.from_utf8_lossy(names[n])} to be a table, not a value")
+            fail bad_toml("expected ${goregexp.lossy(names[n])} to be a table, not a value")
         }
         parent = i
     }
@@ -729,8 +729,8 @@ priv fn Keys.table(mut k: Keys, names: Vec<Vec<u8>>) fails { BadToml } {
     let i = k.find(parent, name)
     if i == 0 { i = k.create(parent, name, .Table, true, false) } else {
         let kind = k.entries[i].kind
-        if kind != .Table { fail bad_toml("key ${std.text.from_utf8_lossy(name)} should be a table, not a ${kind.name()}") }
-        if k.entries[i].explicit { fail bad_toml("table ${std.text.from_utf8_lossy(name)} already exists") }
+        if kind != .Table { fail bad_toml("key ${goregexp.lossy(name)} should be a table, not a ${kind.name()}") }
+        if k.entries[i].explicit { fail bad_toml("table ${goregexp.lossy(name)} already exists") }
         k.entries[i].explicit = true
     }
     k.current = i
@@ -743,7 +743,7 @@ priv fn Keys.array_table(mut k: Keys, names: Vec<Vec<u8>>) fails { BadToml } {
     if i == 0 { i = k.create(parent, name, .ArrayTable, true, false) } else {
         let kind = k.entries[i].kind
         // The original mixes up the name and the kind.
-        if kind != .ArrayTable { fail bad_toml("key ${kind.name()} already exists as a ${std.text.from_utf8_lossy(name)},  but should be an array table") }
+        if kind != .ArrayTable { fail bad_toml("key ${kind.name()} already exists as a ${goregexp.lossy(name)},  but should be an array table") }
         k.entries[i].child = 0
     }
     k.current = i
@@ -754,7 +754,7 @@ priv fn Keys.pair(mut k: Keys, names: Vec<Vec<u8>>) fails { BadToml } {
     for n in 0..names.len() {
         let i = k.find(parent, names[n])
         if i == 0 { i = k.create(parent, names[n], .Table, false, true) } else {
-            let name = std.text.from_utf8_lossy(names[n])
+            let name = goregexp.lossy(names[n])
             let kind = k.entries[i].kind
             if n + 1 == names.len() { fail bad_toml("key $name is already defined") }
             if kind != .Table { fail bad_toml("expected $name to be a table, not a ${kind.name()}") }

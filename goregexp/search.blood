@@ -65,8 +65,20 @@ priv struct State {
 /// More steps than this are thrown away and worked out again.
 priv const MAX_STEPS: u64 = 4_000_000
 
-pub fn Regexp.compile(source: str) -> Regexp fails { BadPattern } {
-    let Parsed { root, groups, names } = parse(source)?
+pub fn Regexp.compile(source: str) -> Regexp fails { BadPattern } { Regexp.compile_bytes(source)? }
+
+/// Compile a pattern that may not be UTF-8. That is always a mistake, but another one can come first.
+pub fn Regexp.compile_bytes(given: [u8]) -> Regexp fails { BadPattern } {
+    let source = lossy(given)
+    let broken: Vec<u64> = []
+    if readable(given) is .Some(marked) {
+        let at: u64 = 0
+        for b in marked {
+            if b == 0xff { broken.push(at) }
+            at += if b == 0xff { 3 } else { 1 }
+        }
+    }
+    let Parsed { root, groups, names } = parse(source, move broken)?
     let r = Regexp.of(move root, source, groups)?
     r.names = move names
     r
@@ -479,6 +491,14 @@ pub fn push_match(mut out: Vec<(u64, u64)>, text: [u8], at: u64, found: (u64, u6
     let next = at + 1
     while next < text.len() && text[next] >= 0x80 && text[next] < 0xc0 { next += 1 }
     next
+}
+
+/// The text with `U+FFFD` for every byte that isn't part of valid UTF-8, as Go shows it.
+pub fn lossy(text: [u8]) -> str {
+    let .Some(marked) = readable(text) else { return std.text.from_utf8_lossy(text) }
+    let out: Vec<u8> = []
+    for b in marked { if b == 0xff { out.push_bytes([0xef, 0xbf, 0xbd]) } else { out.push(b) } }
+    std.text.from_utf8_lossy(out)
 }
 
 /// `text` with every byte that isn't part of valid UTF-8 replaced by `0xff`, or nothing when there

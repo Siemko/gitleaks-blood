@@ -14,13 +14,13 @@ pub fn Diagnostics.start(m: Matches, console: Console) -> Diagnostics needs { st
     } else {
         if folder.is_empty() {
             folder = gitleaks.working_dir()
-            console.say(.Debug, "No diagnostics directory specified, using current directory: ${std.text.from_utf8_lossy(folder)}")
+            console.say(.Debug, "No diagnostics directory specified, using current directory: ${goregexp.lossy(folder)}")
         }
         try { gitleaks.make_folders(folder)? } catch {
             gitleaks.BadPath { message } => fail console.fatal("Error initializing diagnostics", "failed to create diagnostics directory: $message"),
         }
         console.say(.Debug, "Diagnostics enabled: $typed")
-        console.say(.Debug, "Diagnostics output directory: ${std.text.from_utf8_lossy(gitleaks.absolute_path(folder))}")
+        console.say(.Debug, "Diagnostics output directory: ${goregexp.lossy(gitleaks.absolute_path(folder))}")
     }
     console.say(.Info, "Starting diagnostics...")
     for kind in kinds {

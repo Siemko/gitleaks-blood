@@ -29,6 +29,8 @@ enum GoValue {
     Month(i64),
     WeekDay(i64),
     Version(GoVersion),
+    /// Sprig's `certificate`.
+    Certificate(GoCertificate),
     /// A value that Go has as an `interface {}`.
     Boxed(GoValue),
 }
@@ -46,6 +48,8 @@ struct GoHeap {
     rows: Vec<Vec<GoValue>>
     /// UTC, the zone of this machine, and the ones that were asked for.
     zones: Vec<GoZone>
+    /// How many pointers there are.
+    places: u64 = 0
     /// When the report started, on the clock of `now`.
     started: i64
 }
@@ -109,6 +113,7 @@ fn GoValue.type_name(v: GoValue) -> str {
         .Month(_) => "time.Month",
         .WeekDay(_) => "time.Weekday",
         .Version(version) => if version.pointed { "*semver.Version" } else { "semver.Version" },
+        .Certificate(_) => "sprig.certificate",
         .F32(_) => "float32",
         .F64(_) => "float64",
         .Complex { .. } => "complex128",
@@ -136,7 +141,7 @@ fn GoValue.kind_name(v: GoValue) -> str {
         .Dict(_) | .Words(_) => "map",
         .Finding { .. } => "struct",
         .NoFragment => "ptr",
-        .Time(_) => "struct",
+        .Time(_) | .Certificate(_) => "struct",
         .Span(_) => "int64",
         .Month(_) | .WeekDay(_) => "int",
         .Version(version) => if version.pointed { "ptr" } else { "struct" },
@@ -403,8 +408,8 @@ fn GoPrinter.print(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32) {
     if verb == 'T' { return p.string(std.bytes.of_str(v.type_name())) }
     if verb == 'w' || verb == 'p' {
         match v {
-            .List { .. } | .Dict(_) | .Words(_) | .Finding { .. } | .NoFragment | .Version(_) | .Time(_) => {
-                if verb == 'w' || v is .Finding { .. } || v is .Time(_) || (v is .Version(version) && !version.pointed) { return p.bad_verb(h, v, verb) }
+            .List { .. } | .Dict(_) | .Words(_) | .Finding { .. } | .NoFragment | .Version(_) | .Certificate(_) | .Time(_) => {
+                if verb == 'w' || v is .Finding { .. } || v is .Certificate(_) || v is .Time(_) || (v is .Version(version) && !version.pointed) { return p.bad_verb(h, v, verb) }
                 // Go prints an address, which is different every time.
                 let sharp = p.sharp
                 p.sharp = !sharp
@@ -451,6 +456,16 @@ fn GoPrinter.print(mut p: GoPrinter, h: GoHeap, v: GoValue, verb: u32) {
                 if p.plus_v || p.sharp_v { p.out.push_bytes(std.bytes.of_str("${names[i]}:")) }
                 p.print(h, parts[i], verb)
             }
+            p.out.push('}')
+        },
+        .Certificate(c) => {
+            if p.sharp_v { p.out.push_bytes(b"sprig.certificate") }
+            p.out.push('{')
+            if p.plus_v || p.sharp_v { p.out.push_bytes(b"Cert:") }
+            p.print(h, GoValue.Str(c.cert.clone()), verb)
+            p.separate()
+            if p.plus_v || p.sharp_v { p.out.push_bytes(b"Key:") }
+            p.print(h, GoValue.Str(c.key.clone()), verb)
             p.out.push('}')
         },
         .Byte(b) => if !p.integer(false, b.to_u64(), verb, false) { p.bad_verb(h, v, verb) },

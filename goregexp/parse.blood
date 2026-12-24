@@ -70,11 +70,12 @@ priv struct Parser {
     flags: Flags
     groups: u32
     names: Vec<str>
+    /// Where a character stands for a byte that isn't UTF-8, in order. Go only minds once it gets there.
+    broken: Vec<u64>
 }
 
-fn parse(src: str) -> Parsed fails { BadPattern } {
-    if (try std.bytes.validate_utf8(src)) is .Err(_) { fail BadPattern { code: "invalid UTF-8", part: src.clone() } }
-    let p = Parser { src, at: 0, flags: Flags {}, groups: 0, names: [] }
+fn parse(src: str, move broken: Vec<u64>) -> Parsed fails { BadPattern } {
+    let p = Parser { src, at: 0, flags: Flags {}, groups: 0, names: [], broken }
     let levels: Vec<Level> = [Level { outer: p.flags, group: .None, arms: [], parts: [] }]
     // Where the repetition that was just read starts, if there was one.
     let last_repeat: Option<u64> = .None
@@ -143,7 +144,7 @@ fn parse(src: str) -> Parsed fails { BadPattern } {
             },
             '\\' => p.escape(mut levels[top].parts)?,
             _ => {
-                let c = p.next()
+                let c = p.next()?
                 levels[top].parts.push(p.literal(c))
             },
         }
@@ -160,8 +161,14 @@ priv fn Parser.peek(p: Parser, ahead: u64) -> u8 {
 
 priv fn Parser.text(p: Parser, from: u64, to: u64) -> str { p.src[from..to].clone() }
 
+/// Fail when there is a broken byte in a part of the pattern.
+priv fn Parser.check(p: Parser, from: u64, to: u64) fails { BadPattern } {
+    for at in p.broken { if at >= from && at < to { fail BadPattern { code: "invalid UTF-8", part: p.text(at, to) } } }
+}
+
 /// Take the next character. There must be one.
-priv fn Parser.next(mut p: Parser) -> u32 {
+priv fn Parser.next(mut p: Parser) -> u32 fails { BadPattern } {
+    if !p.broken.is_empty() && p.broken.contains(p.at) { p.check(p.at, p.src.len())? }
     let one = std.text.decode_char(p.src, p.at)
     p.at += one.len
     one.c
@@ -250,6 +257,7 @@ priv fn Parser.open_flags(mut p: Parser, mut levels: Vec<Level>) fails { BadPatt
     if skip > 0 {
         let end = start + skip
         while end < p.src.len() && p.src.byte(end) != '>' { end += 1 }
+        p.check(if end == p.src.len() { start } else { start + skip }, end)?
         if end == p.src.len() { fail BadPattern { code: "invalid named capture", part: p.text(start, end) } }
         let name = p.text(start + skip, end)
         let good = !name.is_empty()
@@ -266,7 +274,7 @@ priv fn Parser.open_flags(mut p: Parser, mut levels: Vec<Level>) fails { BadPatt
     let on = true
     let seen = false
     while p.at < p.src.len() {
-        match p.next() {
+        match p.next()? {
             'i' => {
                 flags.fold = on
                 seen = true
@@ -318,12 +326,15 @@ priv fn Parser.escape(mut p: Parser, mut parts: Vec<Node>) fails { BadPattern } 
         'C' => fail BadPattern { code: "invalid escape sequence", part: r"\C" },
         'Q' => {
             p.at += 2
+            let end = p.at
+            while end < p.src.len() && !(p.src.byte(end) == '\\' && end + 1 < p.src.len() && p.src.byte(end + 1) == 'E') { end += 1 }
+            p.check(p.at, end)?
             while p.at < p.src.len() {
                 if p.peek(0) == '\\' && p.peek(1) == 'E' {
                     p.at += 2
                     return
                 }
-                let c = p.next()
+                let c = p.next()?
                 parts.push(p.literal(c))
             }
             return
@@ -356,9 +367,10 @@ priv fn Parser.class_group(mut p: Parser, mut out: Vec<Range>) -> bool fails { B
     p.at += 2
     if p.at == p.src.len() { fail BadPattern { code: "invalid character class range", part: p.text(start, p.at) } }
     let long = ""
-    if p.next() == '{' {
+    if p.next()? == '{' {
         let from = p.at
         while p.at < p.src.len() && p.peek(0) != '}' { p.at += 1 }
+        p.check(if p.at == p.src.len() { start } else { from }, p.at)?
         if p.at == p.src.len() { fail BadPattern { code: "invalid character class range", part: p.text(start, p.at) } }
         long = p.text(from, p.at)
         p.at += 1
@@ -381,7 +393,7 @@ priv fn Parser.escaped_char(mut p: Parser) -> u32 fails { BadPattern } {
     let start = p.at
     p.at += 1
     if p.at == p.src.len() { fail BadPattern { code: "trailing backslash at end of expression", part: "" } }
-    let c = p.next()
+    let c = p.next()?
     match c {
         'a' => return 7,
         'f' => return 12,
@@ -389,7 +401,7 @@ priv fn Parser.escaped_char(mut p: Parser) -> u32 fails { BadPattern } {
         'r' => return 13,
         't' => return 9,
         'v' => return 11,
-        'x' => if p.hex() is .Some(v) { return v },
+        'x' => if p.hex()? is .Some(v) { return v },
         _ => {
             if c < 128 && !is_alnum(c.to_u8()) { return c }
             let more = p.peek(0) >= '0' && p.peek(0) <= '7'
@@ -408,14 +420,14 @@ priv fn Parser.escaped_char(mut p: Parser) -> u32 fails { BadPattern } {
 }
 
 /// Read `41` or `{1F600}` after `\x`.
-priv fn Parser.hex(mut p: Parser) -> Option<u32> {
+priv fn Parser.hex(mut p: Parser) -> Option<u32> fails { BadPattern } {
     if p.at == p.src.len() { return .None }
-    let c = p.next()
+    let c = p.next()?
     if c == '{' {
         let v: u32 = 0
         let digits: u64 = 0
         while p.at < p.src.len() {
-            let d = p.next()
+            let d = p.next()?
             if d == '}' { return if digits > 0 { .Some(v) } else { .None } }
             v = v * 16 + (hex_digit(d) ?? return .None)
             if v > MAX_RUNE { return .None }
@@ -424,7 +436,7 @@ priv fn Parser.hex(mut p: Parser) -> Option<u32> {
         return .None
     }
     if p.at == p.src.len() { return .None }
-    let low = p.next()
+    let low = p.next()?
     .Some((hex_digit(c) ?? return .None) * 16 + (hex_digit(low) ?? return .None))
 }
 
@@ -464,7 +476,7 @@ priv fn Parser.class(mut p: Parser) -> Vec<Range> fails { BadPattern } {
 
 priv fn Parser.class_char(mut p: Parser, start: u64) -> u32 fails { BadPattern } {
     if p.at == p.src.len() { fail BadPattern { code: "missing closing ]", part: p.text(start, p.at) } }
-    if p.peek(0) == '\\' { p.escaped_char()? } else { p.next() }
+    if p.peek(0) == '\\' { p.escaped_char()? } else { p.next()? }
 }
 
 /// Add `[:name:]` or `[:^name:]`. False when the `:]` is missing.

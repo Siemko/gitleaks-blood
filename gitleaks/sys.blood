@@ -81,7 +81,7 @@ pub fn join_path(dir: [u8], name: [u8]) -> Vec<u8> {
 pub struct BadPath { pub message: str }
 
 priv fn bad_path(what: str, path: [u8], code: i32) -> BadPath {
-    BadPath { message: "$what ${std.text.from_utf8_lossy(path)}: ${go_errno(code)}" }
+    BadPath { message: "$what ${goregexp.lossy(path)}: ${go_errno(code)}" }
 }
 
 /// `path` with every symlink followed, like Go's `filepath.EvalSymlinks`. A relative path stays
@@ -193,7 +193,7 @@ pub fn make_folders(path: [u8]) needs { std.os.Libc } fails { BadPath } {
             return
         },
     }
-    if !is_folder(known) { fail BadPath { message: "mkdir ${std.text.from_utf8_lossy(path)}: not a directory" } }
+    if !is_folder(known) { fail BadPath { message: "mkdir ${goregexp.lossy(path)}: not a directory" } }
 }
 
 /// Whether there is something at `path` that isn't a folder.

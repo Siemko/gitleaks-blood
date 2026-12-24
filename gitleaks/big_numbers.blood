@@ -169,14 +169,7 @@ priv fn Modulus.raise(m: Modulus, base: std.bigint.BigInt, e: std.bigint.BigInt)
 }
 
 fn Modulus.pow(m: Modulus, base: std.bigint.BigInt, e: std.bigint.BigInt) -> std.bigint.BigInt {
-    let len = m.words.len()
-    let one: Vec<u64> = Vec.filled(len, 0u64)
-    one[0] = 1
-    let out: Vec<u64> = Vec.filled(len + 2, 0u64)
-    m.times(m.raise(base, e), one, mut out)
-    let bytes: Vec<u8> = []
-    for i in 0..len { for k in 0u32..8u32 { bytes.push((out[len - 1 - i] >> (56 - 8 * k) & 255).to_u8()) } }
-    big_of(bytes)
+    m.leave(m.raise(base, e))
 }
 
 /// The odd primes below 8192.
@@ -243,10 +236,29 @@ struct GoCurve { name: str, size: u64, p: std.bigint.BigInt, a: std.bigint.BigIn
 
 fn go_curve(name: str) -> GoCurve {
     let (size, p, b, n, x, y, oid): (u64, str, str, str, str, str, Vec<u8>) = match name {
+        "P-224" => (
+            28, "ffffffffffffffffffffffffffffffff000000000000000000000001", "b4050a850c04b3abf54132565044b0b7d7bfd8ba270b39432355ffb4",
+            "ffffffffffffffffffffffffffff16a2e0b8f03e13dd29455c5c2a3d", "b70e0cbd6bb4bf7f321390b94a03c1d356c21122343280d6115c1d21",
+            "bd376388b5f723fb4c22dfe6cd4375a05a07476444d5819985007e34", [0x2b, 0x81, 4, 0, 33],
+        ),
         "P-256" => (
             32, "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff", "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
             "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
             "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5", [0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7],
+        ),
+        "P-384" => (
+            48, "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
+            "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
+            "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+            "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f", [0x2b, 0x81, 4, 0, 34],
+        ),
+        "P-521" => (
+            66, "1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "51953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00",
+            "1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
+            "c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66",
+            "11839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650", [0x2b, 0x81, 4, 0, 35],
         ),
         _ => (0, "", "", "", "", "", []),
     }
@@ -254,30 +266,118 @@ fn go_curve(name: str) -> GoCurve {
     GoCurve { name: name.clone(), size, a: p.sub(std.bigint.BigInt.from_u64(3)), b: big(b), n: big(n), x: big(x), y: big(y), oid, p }
 }
 
-/// Add two points of a curve. `None` is the point at infinity.
-priv fn GoCurve.add(c: GoCurve, one: Option<(std.bigint.BigInt, std.bigint.BigInt)>, other: Option<(std.bigint.BigInt, std.bigint.BigInt)>) -> Option<(std.bigint.BigInt, std.bigint.BigInt)> {
-    let .Some((x1, y1)) = one else { return other.clone() }
-    let .Some((x2, y2)) = other else { return one.clone() }
-    let (top, bottom) = if big_same(x1, x2) {
-        if !big_same(y1, y2) || y1.is_zero() { return .None }
-        (x1.mul(x1).mul(std.bigint.BigInt.from_u64(3)).add(c.a), y1.add(y1))
-    } else { (y2.sub(y1), x2.sub(x1)) }
-    let slope = big_mod(top.mul(big_inverse(bottom, c.p) ?? std.bigint.BigInt.zero()), c.p)
-    let x = big_mod(slope.mul(slope).sub(x1).sub(x2), c.p)
-    let y = big_mod(slope.mul(x1.sub(x)).sub(y1), c.p)
-    .Some((x, y))
+/// Whether a point is on the curve.
+fn GoCurve.holds(c: GoCurve, x: std.bigint.BigInt, y: std.bigint.BigInt) -> bool {
+    x.sub(c.p).is_neg() && y.sub(c.p).is_neg() && big_mod(y.mul(y).sub(x.mul(x).add(c.a).mul(x)).sub(c.b), c.p).is_zero()
 }
 
-/// Multiply a point.
-fn GoCurve.times(c: GoCurve, point: Option<(std.bigint.BigInt, std.bigint.BigInt)>, by: std.bigint.BigInt) -> Option<(std.bigint.BigInt, std.bigint.BigInt)> {
-    let out: Option<(std.bigint.BigInt, std.bigint.BigInt)> = .None
-    for b in big_bytes(by, 1) {
-        for k in 0u8..8u8 {
-            out = c.add(out, out)
-            if b >> (7 - k) & 1 == 1 { out = c.add(out, point) }
+/// A point as `x / z^2` and `y / z^3`, in Montgomery's form. At infinity `z` is 0.
+priv struct Jacobian { x: Vec<u64>, y: Vec<u64>, z: Vec<u64> }
+
+priv fn all_zero(a: [u64]) -> bool {
+    for w in a { if w != 0 { return false } }
+    true
+}
+
+priv fn Modulus.product(m: Modulus, a: [u64], b: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(m.words.len() + 2, 0u64)
+    m.times(a, b, mut out)
+    out
+}
+
+priv fn Modulus.minus(m: Modulus, a: [u64], b: [u64]) -> Vec<u64> {
+    let len = m.words.len()
+    let out: Vec<u64> = Vec.filled(len + 2, 0u64)
+    let borrow = false
+    for k in 0..len {
+        let (x, c) = std.u64.borrowing_sub(a[k], b[k], borrow)
+        out[k] = x
+        borrow = c
+    }
+    if borrow {
+        let carry = false
+        for k in 0..len {
+            let (x, c) = std.u64.carrying_add(out[k], m.words[k], carry)
+            out[k] = x
+            carry = c
         }
     }
     out
+}
+
+priv fn Modulus.plus(m: Modulus, a: [u64], b: [u64]) -> Vec<u64> {
+    let zero: Vec<u64> = Vec.filled(m.words.len(), 0u64)
+    m.minus(a, m.minus(zero, b))
+}
+
+priv fn Modulus.double(m: Modulus, p: Jacobian) -> Jacobian {
+    let delta = m.product(p.z, p.z)
+    let gamma = m.product(p.y, p.y)
+    let beta = m.product(p.x, gamma)
+    let part = m.product(m.minus(p.x, delta), m.plus(p.x, delta))
+    let alpha = m.plus(m.plus(part, part), part)
+    let two = m.plus(beta, beta)
+    let four = m.plus(two, two)
+    let x = m.minus(m.product(alpha, alpha), m.plus(four, four))
+    let sum = m.plus(p.y, p.z)
+    let z = m.minus(m.minus(m.product(sum, sum), gamma), delta)
+    let square = m.product(gamma, gamma)
+    let twice = m.plus(square, square)
+    let fourfold = m.plus(twice, twice)
+    let y = m.minus(m.product(alpha, m.minus(four, x)), m.plus(fourfold, fourfold))
+    Jacobian { x, y, z }
+}
+
+priv fn Modulus.join(m: Modulus, p: Jacobian, q: Jacobian) -> Jacobian {
+    if all_zero(p.z) { return q.clone() }
+    if all_zero(q.z) { return p.clone() }
+    let (pp, qq) = (m.product(p.z, p.z), m.product(q.z, q.z))
+    let (u, s) = (m.product(p.x, qq), m.product(p.y, m.product(q.z, qq)))
+    let h = m.minus(m.product(q.x, pp), u)
+    let r = m.minus(m.product(q.y, m.product(p.z, pp)), s)
+    if all_zero(h) {
+        if all_zero(r) { return m.double(p) }
+        return Jacobian { z: h, x: m.one.clone(), y: m.one.clone() }
+    }
+    let hh = m.product(h, h)
+    let hhh = m.product(h, hh)
+    let v = m.product(u, hh)
+    let x = m.minus(m.minus(m.product(r, r), hhh), m.plus(v, v))
+    let y = m.minus(m.product(r, m.minus(v, x)), m.product(s, hhh))
+    Jacobian { x, y, z: m.product(h, m.product(p.z, q.z)) }
+}
+
+/// The number whose Montgomery form this is.
+priv fn Modulus.leave(m: Modulus, a: [u64]) -> std.bigint.BigInt {
+    let len = m.words.len()
+    let one: Vec<u64> = Vec.filled(len, 0u64)
+    one[0] = 1
+    let out = m.product(a, one)
+    let bytes: Vec<u8> = []
+    for i in 0..len { for k in 0u32..8u32 { bytes.push((out[len - 1 - i] >> (56 - 8 * k) & 255).to_u8()) } }
+    big_of(bytes)
+}
+
+/// Multiply a point, four bits at a time. `None` is the point at infinity.
+fn GoCurve.times(c: GoCurve, point: Option<(std.bigint.BigInt, std.bigint.BigInt)>, by: std.bigint.BigInt) -> Option<(std.bigint.BigInt, std.bigint.BigInt)> {
+    let .Some((px, py)) = point else { return .None }
+    let m = Modulus.new(c.p)
+    let len = m.words.len()
+    let nowhere = Jacobian { x: m.one.clone(), y: m.one.clone(), z: Vec.filled(len, 0u64) }
+    let first = Jacobian { x: m.product(big_words(px, len), m.square), y: m.product(big_words(py, len), m.square), z: m.one.clone() }
+    let table: Vec<Jacobian> = [nowhere.clone(), first]
+    for i in 2u64..16u64 { table.push(m.join(table[i - 1], table[1])) }
+    let at = nowhere
+    for b in big_bytes(by, 1) {
+        for digit in [b >> 4, b & 15] {
+            for _ in 0..4 { at = m.double(at) }
+            if digit > 0 { at = m.join(at, table[digit.to_u64()]) }
+        }
+    }
+    if all_zero(at.z) { return .None }
+    let inverse = big_inverse(m.leave(at.z), c.p) ?? std.bigint.BigInt.zero()
+    let square = big_mod(inverse.mul(inverse), c.p)
+    .Some((big_mod(m.leave(at.x).mul(square), c.p), big_mod(m.leave(at.y).mul(square).mul(inverse), c.p)))
 }
 
 /// A number from 1 up to what is below `n`.

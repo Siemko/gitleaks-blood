@@ -113,7 +113,7 @@ pub struct NoGit { pub message: str }
 /// Scan the repository at `source`.
 pub fn Detector.scan_git(d: Detector, source: [u8], scope: GitScope, move logs: Logs) -> Scan needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { NoGit } {
     let level = logs.level
-    let folder = std.text.from_utf8_lossy(clean_path(source))
+    let folder = goregexp.lossy(clean_path(source))
     let args: Vec<str> = ["-C", folder.clone()]
     let revisions = false
     match scope {
@@ -406,7 +406,7 @@ priv fn Detector.scan_blob(d: Detector, mut s: Scanner, board: GitBoard, revisio
     // Without a look into archives only its messages matter.
     if d.options.max_archive_depth > 0 || s.logs.wants(.Debug) {
         let command = std.sys.command("git")
-        for arg in ["-C", board.args[1].clone(), "cat-file", "blob", "$revision${std.text.from_utf8_lossy(origin.file)}"] { std.sys.arg(mut command, arg) }
+        for arg in ["-C", board.args[1].clone(), "cat-file", "blob", "$revision${goregexp.lossy(origin.file)}"] { std.sys.arg(mut command, arg) }
         if d.options.deadline > 0 { std.sys.timeout(mut command, d.time_left()) }
         try {
             let child = std.sys.spawn_io(command, git_options(false))?

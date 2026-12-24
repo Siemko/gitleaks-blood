@@ -86,7 +86,7 @@ priv fn zone_kinds(bytes: [u8]) -> Vec<(str, i64)> {
         let to = from
         while to < names + letters && bytes[to] != 0 { to += 1 }
         let raw = std.bytes.load_u32_be(bytes, first + 6 * i).to_i64()
-        out.push((std.text.from_utf8_lossy(bytes[from..to]), if raw >= 0x8000_0000 { raw - 0x1_0000_0000 } else { raw }))
+        out.push((goregexp.lossy(bytes[from..to]), if raw >= 0x8000_0000 { raw - 0x1_0000_0000 } else { raw }))
     }
     out
 }
@@ -103,6 +103,10 @@ fn GoHeap.load_zone(mut h: GoHeap, name: str) -> u64 needs { std.os.Libc } {
 fn GoHeap.fixed_zone(mut h: GoHeap, name: str, offset: i64) -> u64 {
     h.zones.push(GoZone { name: name.clone(), rules: .None, fixed: offset, kinds: [(name.clone(), offset)] })
     h.zones.len() - 1
+}
+
+fn GoHeap.same_zone(h: GoHeap, a: u64, b: u64) -> bool {
+    a == b || (a > LOCAL_ZONE && b > LOCAL_ZONE && h.zones[a].name == h.zones[b].name && h.zones[a].fixed == h.zones[b].fixed && h.zones[a].rules.is_some() == h.zones[b].rules.is_some())
 }
 
 /// The abbreviation and offset of a zone at a time, and whether it is summer time.
@@ -143,7 +147,7 @@ priv fn civil_from_days(days: u64) -> (i64, i64, i64) {
 
 priv fn is_leap_year(year: i64) -> bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
 
-priv fn days_in_month(month: i64, year: i64) -> i64 { if month == 2 { if is_leap_year(year) { 29 } else { 28 } } else { 30 + ((month + (month >> 3)) & 1) } }
+fn days_in_month(month: i64, year: i64) -> i64 { if month == 2 { if is_leap_year(year) { 29 } else { 28 } } else { 30 + ((month + (month >> 3)) & 1) } }
 
 /// Go's `time.Date`: parts that are too big or too small move the others.
 @overflow(wrap)
@@ -290,7 +294,7 @@ fn parse_span(text: [u8]) -> i64 fails { BadTemplate } {
         let from = at
         while at < n && text[at] != '.' && !(text[at] >= '0' && text[at] <= '9') { at += 1 }
         if from == at { fail BadTemplate { message: "time: missing unit in duration ${time_quote(text)}" } }
-        let name = std.text.from_utf8_lossy(text[from..at])
+        let name = goregexp.lossy(text[from..at])
         let unit: u64 = match name { "ns" => 1, "us" | "µs" | "μs" => 1000, "ms" => 1_000_000, "s" => 1_000_000_000, "m" => 60_000_000_000, "h" => 3_600_000_000_000, _ => 0 }
         if unit == 0 { fail BadTemplate { message: "time: unknown unit ${time_quote(text[from..at])} in duration ${time_quote(text)}" } }
         if whole > limit / unit { fail BadTemplate { message: bad.clone() } }
@@ -713,7 +717,7 @@ fn GoHeap.parse_time(mut h: GoHeap, layout: [u8], value: [u8]) -> GoTime fails {
                 } else {
                     let n = zone_name_len(value, r.at)
                     good = n > 0
-                    zone = std.text.from_utf8_lossy(value[r.at..r.at + n])
+                    zone = goregexp.lossy(value[r.at..r.at + n])
                     r.at += n
                 }
             },

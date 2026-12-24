@@ -91,10 +91,9 @@ pub fn main() fails { gitleaks.BadConfig, envspec.SyntaxError, std.sys.IoError }
   about text that isn't valid UTF-8 and about newer Unicode characters. The port follows Go's `regexp`, with the
   tables of Unicode 16.
 - **Order.** Findings come sorted by path. The original's order changes from run to run.
-- **Report templates.** The functions for certificates (`genCA` and the like) and `buildCustomCert` say that they aren't
-  supported yet. `keys` and `values` are sorted, which is random in Go.
-  Putting a map into itself with `set` is an error instead of a crash. A time printed with a verb that doesn't fit
-  shows `<nil>` where Go shows its tables for the time zone.
+- **Report templates.** `keys` and `values` are sorted, which is random in Go. Putting a map into itself with `set` is
+  an error instead of a crash. A time printed with a verb that doesn't fit shows `<nil>` where Go shows its tables for the
+  time zone and a memory address.
 - **`--diagnostics`** checks its arguments, but can't write Go's profiles.
 - **Archives**, which are only read with `--max-archive-depth`. Some broken ones crash the original or hang it forever:
   lzip files that are cut off, and RAR files that are cut off or have an altered header. Here they count as broken.
@@ -123,7 +122,8 @@ compare/run.py --ref ORIGINAL --src GITLEAKS_SOURCE
   those of `@env-spec/parser`.
 - **`compare/run.py`** starts the original and the port with the same input and compares output, messages, exit codes
   and reports. ORIGINAL is gitleaks 8.30.1 built from source with Go 1.24. The cases cover arguments, configs,
-  templates, files, archives, git, broken input and random data. `--seed` and `--count` make new ones.
+  templates, keys and certificates, files, archives, git, broken input and random data. `--seed` and `--count` make new
+  ones. It needs OpenSSL 3.
 - **`compare/regexp`** compares the regex engine with Go's on random patterns: 1.7 million cases, no difference.
 - **`compare/envspec`** compares the schema parser with the original on random files: 1.3 million, no difference.
 

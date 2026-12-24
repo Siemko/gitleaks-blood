@@ -23,7 +23,7 @@ fn schema(args: Vec<Vec<u8>>) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Std
         write_quietly(2, "Error: accepts at most 1 arg(s), received ${args.len()}\n")
         return 1
     }
-    let path = if args.is_empty() { ".env.schema" } else { std.text.from_utf8_lossy(args[0]) }
+    let path = if args.is_empty() { ".env.schema" } else { goregexp.lossy(args[0]) }
     let read: Option<Vec<u8>> = if path == "-" {
         if (try std.sys.Stdio.read_all_bytes(MOST_BYTES)) is .Ok(b) { .Some(b.view_of().to_vec()) } else { .None }
     } else {
@@ -33,7 +33,7 @@ fn schema(args: Vec<Vec<u8>>) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Std
         write_quietly(2, "Error: can't read $path\n")
         return 1
     }
-    let made = try envspec.parse(std.text.from_utf8_lossy(text))
+    let made = try envspec.parse(goregexp.lossy(text))
     match made {
         .Ok(f) => {
             write_quietly(1, "${f.to_json()}\n")

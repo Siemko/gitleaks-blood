@@ -721,3 +721,79 @@ test "the public point of a key" {
     let want = "047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1"
     std.test.assert_eq_str("two", std.enc.hex_str(ec_public(go_curve("P-256"), big("2"))), want)
 }
+
+test "points of the curves" {
+    for (name, want) in [
+        ("P-224", "db2f6be630e246a5cf7d99b85194b123d487e2d466b94b24a03c3e28"),
+        ("P-256", "8e533b6fa0bf7b4625bb30667c01fb607ef9f8b8a80fef5b300628703187b2a3"),
+        ("P-384", "283c1d7365ce4788f29f8ebf234edffead6fe997fbea5ffa2d58cc9dfa7b1c508b05526f55b9ebb2040f05b48fb6d0e1"),
+        ("P-521", "56d5d1d99d5b7f6346eeb65fda0b073a0c5f22e0e8f5483228f018d2c2f7114c5d8c308d0abfc698d8c9a6df30dce3bbc46f953f50fdc2619a01cead882816ecd4"),
+    ] {
+        let c = go_curve(name)
+        let base: Option<(std.bigint.BigInt, std.bigint.BigInt)> = .Some((c.x.clone(), c.y.clone()))
+        assert c.holds(c.x, c.y)
+        let .Some((x, y)) = c.times(base, big("7")) else { fail BadCase { why: "$name: no point" } }
+        std.test.assert_eq_str("$name: seven times", x.to_str_radix(16), want)
+        assert c.holds(x, y)
+        // One step before the end is the mirrored point, and the end is infinity.
+        let .Some((x, y)) = c.times(base, c.n.sub(std.bigint.BigInt.one())) else { fail BadCase { why: "$name: no last point" } }
+        assert big_same(x, c.x)
+        assert big_same(y.add(c.y), c.p)
+        assert c.times(base, c.n) is .None
+    }
+}
+
+test "a signature fits its key" {
+    provide { std.sys.Host } {
+        let c = go_curve("P-384")
+        let (d, hash) = (big("123456789abcdef"), big("fedcba987654321"))
+        let b = ec_sign(c, d, big_bytes(hash, 48))?
+        let end = 4 + b[3].to_u64()
+        let (r, s) = (big_of(b[4..end]), big_of(b[end + 2..b.len()]))
+        let k = big_mod((big_inverse(s, c.n) ?? std.bigint.BigInt.zero()).mul(hash.add(r.mul(d))), c.n)
+        let .Some((x, _)) = c.times(.Some((c.x.clone(), c.y.clone())), k) else { fail BadCase { why: "no point" } }
+        assert big_same(big_mod(x, c.n), r)
+    }
+}
+
+test "addresses of certificates" {
+    for (text, want) in [("1.2.3.4", "01020304"), ("::1", "00000000000000000000000000000001"), ("fe80::1:2", "fe800000000000000000000000010002"), ("01.2.3.4", ""), ("1.2.3", ""), ("1::%a", "")] {
+        let got = if read_address(std.bytes.of_str(text)) is .Some(b) { std.enc.hex_str(b) } else { "" }
+        if want.len() == 8 && got.len() == 32 { got = got[24..].clone() }
+        std.test.assert_eq_str(text, got, want)
+    }
+}
+
+priv fn last_february(year: i64) -> Civil {
+    Civil { year, month: 2, day: 28, hour: 1, minute: 2, second: 3, nanos: 0, week_day: 0, year_day: 59, offset: 0, zone: "UTC", summer: false }
+}
+
+test "certificates are made and read" {
+    provide { std.sys.Host } {
+        let wish = CertificateWish { name: b"a".to_vec(), addresses: [], hosts: [b"a.b".to_vec()], from: last_february(2026), until: last_february(2050), is_ca: true, flaw: .None }
+        for kind in ["ed25519", "ecdsa"] {
+            let key = make_key_text(std.bytes.of_str(kind))?
+            let ca = make_certificate(wish, .Some(key.clone()), .None)?
+            assert ca.key == key
+            let leaf = make_certificate(wish, .Some(key.clone()), .Some(ca.clone()))?
+            let read = check_certificate(std.bytes.of_str(std.enc.base64_str(leaf.cert, .Standard)), std.bytes.of_str(std.enc.base64_str(key, .Standard)))?
+            assert read.cert == leaf.cert
+        }
+        let none: Result<GoKey, BadTemplate> = try read_key(b"x")
+        assert none is .Err(_)
+        if none is .Err(e) { std.test.assert_eq_str("no key", e.message, "no PEM data in input") }
+    }
+}
+
+test "patterns that aren't UTF-8" {
+    for (pattern, want) in [
+        (b"a\xff*".to_vec(), "invalid UTF-8: `\u{FFFD}*`"),
+        (b"*\xff".to_vec(), "missing argument to repetition operator: `*`"),
+        (b"\\Qa\xf0\x9f\\Eb".to_vec(), "invalid UTF-8: `\u{FFFD}\u{FFFD}`"),
+        (b"(?P<n\xff>a)".to_vec(), "invalid UTF-8: `\u{FFFD}`"),
+        (b"(\xff".to_vec(), "invalid UTF-8: `\u{FFFD}`"),
+    ] {
+        let made: Result<goregexp.Regexp, goregexp.BadPattern> = try goregexp.Regexp.compile_bytes(pattern)
+        std.test.assert_eq_str(want, if made is .Err(e) { e.message() } else { "" }, "error parsing regexp: $want")
+    }
+}
